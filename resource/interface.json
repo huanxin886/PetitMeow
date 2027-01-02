@@ -7,10 +7,10 @@
   "mirrorchyan_multiplatform": true,
   "welcome": [
     "## 免费开源声明\n**⚠️ 重要防骗提示：星布喵 (PetitMeow) 是完全免费、公开源码的开源项目！**\n\n如果您是通过任何渠道**付费购买**的本软件、安装包、代安装服务或付费进群获取的，您已经遭遇倒卖诈骗，**请立刻申请退款并举报商家！**\n\n- 官方唯一开源仓库：GitHub 仓库 huanxin886 下的 PetitMeow\n- 本项目永不收费、不设卡密、不出售任何付费版本，请勿向任何第三方付款。",
-    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 57 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图，启动时仅匿名只读拉取公开在线公告（不上传任何设备或账号数据，可在设置页关闭）；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
+    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 60 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图，启动时仅匿名只读拉取公开在线公告（不上传任何设备或账号数据，可在设置页关闭）；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
     "## 首次使用提示\n内置 50 组（100 张 720P 与 1080P 无损）触屏视觉模板，已适配手机端 30 FPS 锁帧环境。不同机型与屏幕比例下，如 18 个点位或 33 个识别框存在偏移，请通过悬浮球或设置页进入「实机校准模式」拖拽调整并保存到 overrides 目录。"
   ],
-  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 57 项任务。",
+  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 60 项任务。",
   "contact": "问题反馈与交流请前往 GitHub 仓库 huanxin886 下的 PetitMeow Issues 页面。",
   "license": "LICENSE",
   "github": "https://github.com/huanxin886/PetitMeow",
@@ -337,7 +337,7 @@
       "name": "PetitDailyNeighbor",
       "entry": "PetitDailyNeighbor",
       "label": "每日友邻",
-      "description": "自动打开手机地图「友邻」栏，识别每位星湾友邻的每日闲聊与每日送礼完成状态（灰字与左侧黄色 ✓ 钩自动跳过），点击「寻找」结合地图与蓝色信标寻路接近友邻（支持自动进出友邻房屋），支持可视化友邻小卡片按角色独立开关送礼与聊天，并内置 12 位友邻喜爱/忌口智能背包翻页送礼。",
+      "description": "自动打开手机地图「友邻」栏，识别每位星湾友邻的每日闲聊与每日送礼完成状态（灰字与左侧黄色 ✓ 钩自动跳过），点击「寻找」结合地图与蓝色信标寻路接近友邻（支持自动进出友邻房屋），支持可视化友邻小卡片按角色独立开关送礼与聊天，并内置 12 位友邻喜爱/忌口智能背包翻页送礼，可选开启接取委托、使用特殊能力与邀请同行并写入每日友邻日报。",
       "group": [
         "routine"
       ],
@@ -351,8 +351,25 @@
         "DailyNeighbor_PreferFavorite",
         "DailyNeighbor_GiftCategory",
         "DailyNeighbor_GiftItems",
-        "DailyNeighbor_NavTimeout"
+        "DailyNeighbor_NavTimeout",
+        "DailyNeighbor_AcceptRequests",
+        "DailyNeighbor_UseSpecialAbility",
+        "DailyNeighbor_InviteCompanion"
       ]
+    },
+    {
+      "name": "PetitNeighborPreferenceScan",
+      "entry": "PetitNeighborPreferenceScan",
+      "label": "扫描星湾友邻喜好",
+      "description": "纯只读自动翻阅星湾友邻资料页，识别 10 位星湾友邻的喜爱/好感/反感解锁状态与入住态，零猜测同步到本地友邻图鉴偏好库与友邻日报，绝不触发任何付费操作。",
+      "group": [
+        "routine"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false
     },
     {
       "name": "PetitBackpackScan",
@@ -370,6 +387,24 @@
       "option": [
         "BackpackScan_Tabs",
         "BackpackScan_AutoOpen"
+      ]
+    },
+    {
+      "name": "PetitFurnitureDyeing",
+      "entry": "PetitFurnitureDyeing",
+      "label": "家具染色刷络米足迹",
+      "description": "兼容背包「家具」页签（含无彩色品质框的普通家具卡）或已进入染色界面启动：自动轮换 8 色块避开当前金色描边色、双帧核验确认弹窗并硬阻断付费/商城弹窗，检测到「色彩罐头不足」即刻安全停机。",
+      "group": [
+        "routine"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "FurnitureDyeing_Rounds",
+        "FurnitureDyeing_StartColor"
       ]
     },
     {
@@ -449,6 +484,26 @@
         "GlenSell_ExcludeUndonated",
         "GlenSell_ExcludeRadiant",
         "GlenSell_ReserveCount"
+      ]
+    },
+    {
+      "name": "PetitGlenSellDishes",
+      "entry": "PetitGlenSellDishes",
+      "label": "格连料理逐份扫价与预选",
+      "description": "在格连出售界面逐格扫描料理单价与体力同步至菜谱工作台「料理处置」面板，或按处置方案逐份核对单价顺序后自动预选待售料理（默认硬保护增益菜与奇迹盛宴，永久硬锁不点击「出售」按钮）。",
+      "group": [
+        "routine"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "GlenSellDishes_Mode",
+        "GlenSellDishes_PlanJson",
+        "GlenSellDishes_ProtectBuff",
+        "GlenSellDishes_ProtectMiracle"
       ]
     },
     {
@@ -10755,6 +10810,225 @@
         }
       }
     },
+    "DailyNeighbor_AcceptRequests": {
+      "type": "switch",
+      "label": "顺带接取友邻委托",
+      "description": "开启后在拜访友邻时检查二级菜单并自动接取今日刷新委托（默认关闭，保持原有闲聊与送礼行为；全路径硬阻断付费/星钻弹窗）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitDailyNeighbor": {
+              "custom_action_param": {
+                "accept_requests": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（自动接取委托）",
+          "pipeline_override": {
+            "PetitDailyNeighbor": {
+              "custom_action_param": {
+                "accept_requests": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DailyNeighbor_UseSpecialAbility": {
+      "type": "switch",
+      "label": "使用友邻特殊能力",
+      "description": "开启后自动交互绵朵莉（玩偶兑换）、多杰朗（免费帽子盲盒）、热贝尔（好运猜猜石，每日最多 3 次）与哈佩诺（交通问答）；默认关闭，全路径严禁触发付费或星钻消耗。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitDailyNeighbor": {
+              "custom_action_param": {
+                "use_special_ability": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（自动使用能力）",
+          "pipeline_override": {
+            "PetitDailyNeighbor": {
+              "custom_action_param": {
+                "use_special_ability": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DailyNeighbor_InviteCompanion": {
+      "type": "switch",
+      "label": "顺带邀请友邻同行",
+      "description": "开启后在拜访过程中按访问顺序邀请首位可用友邻同行（同一时间最多同行一位，默认关闭）。",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitDailyNeighbor": {
+              "custom_action_param": {
+                "invite_companion": false
+              }
+            }
+          }
+        },
+        {
+          "name": "on",
+          "label": "开启（邀请同行）",
+          "pipeline_override": {
+            "PetitDailyNeighbor": {
+              "custom_action_param": {
+                "invite_companion": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "FurnitureDyeing_Rounds": {
+      "type": "input",
+      "label": "目标染色次数",
+      "description": "连续为家具切换染色并确认的轮数（范围 1–999，默认 5）；若中途检出「色彩罐头不足」会立即安全停机。",
+      "inputs": [
+        {
+          "name": "rounds",
+          "label": "染色次数（1–999）",
+          "pipeline_type": "int",
+          "default": "5",
+          "verify": "^[1-9][0-9]{0,2}$",
+          "pattern_msg": "请输入 1 到 999 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitFurnitureDyeing": {
+          "custom_action_param": {
+            "rounds": "{rounds}"
+          }
+        }
+      }
+    },
+    "FurnitureDyeing_StartColor": {
+      "type": "select",
+      "label": "首轮目标色块",
+      "description": "默认自动避开当前金色描边选中色并按 0..7 顺次轮换；也可指定首轮优先尝试的色块序号（若与当前色相同则自动顺延至下一格）。",
+      "default_case": "auto",
+      "cases": [
+        {
+          "name": "auto",
+          "label": "自动轮换（默认）",
+          "pipeline_override": {
+            "PetitFurnitureDyeing": {
+              "custom_action_param": {
+                "start_color_index": ""
+              }
+            }
+          }
+        },
+        {
+          "name": "0",
+          "label": "色块 1（索引 0）",
+          "pipeline_override": {
+            "PetitFurnitureDyeing": {
+              "custom_action_param": {
+                "start_color_index": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "1",
+          "label": "色块 2（索引 1）",
+          "pipeline_override": {
+            "PetitFurnitureDyeing": {
+              "custom_action_param": {
+                "start_color_index": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "2",
+          "label": "色块 3（索引 2）",
+          "pipeline_override": {
+            "PetitFurnitureDyeing": {
+              "custom_action_param": {
+                "start_color_index": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "色块 4（索引 3）",
+          "pipeline_override": {
+            "PetitFurnitureDyeing": {
+              "custom_action_param": {
+                "start_color_index": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "4",
+          "label": "色块 5（索引 4）",
+          "pipeline_override": {
+            "PetitFurnitureDyeing": {
+              "custom_action_param": {
+                "start_color_index": 4
+              }
+            }
+          }
+        },
+        {
+          "name": "5",
+          "label": "色块 6（索引 5）",
+          "pipeline_override": {
+            "PetitFurnitureDyeing": {
+              "custom_action_param": {
+                "start_color_index": 5
+              }
+            }
+          }
+        },
+        {
+          "name": "6",
+          "label": "色块 7（索引 6）",
+          "pipeline_override": {
+            "PetitFurnitureDyeing": {
+              "custom_action_param": {
+                "start_color_index": 6
+              }
+            }
+          }
+        },
+        {
+          "name": "7",
+          "label": "色块 8（索引 7）",
+          "pipeline_override": {
+            "PetitFurnitureDyeing": {
+              "custom_action_param": {
+                "start_color_index": 7
+              }
+            }
+          }
+        }
+      ]
+    },
     "Cooking_Mode": {
       "type": "select",
       "label": "烹饪运行模式",
@@ -12509,6 +12783,118 @@
             "PetitShopItemScan": {
               "custom_action_param": {
                 "auto_publish_draft": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSellDishes_Mode": {
+      "type": "select",
+      "label": "运行模式",
+      "description": "「扫价」逐格读取格连出售页料理单价与体力并回传菜谱工作台；「按方案预选」按预选计划逐份校验单价后自动勾选（永久硬锁绝不点击出售按钮）。",
+      "default_case": "scan",
+      "cases": [
+        {
+          "name": "scan",
+          "label": "仅扫价并同步至料理处置面板（默认）",
+          "pipeline_override": {
+            "PetitGlenSellDishes": {
+              "custom_action_param": {
+                "mode": "scan",
+                "auto_confirm_sell": false
+              }
+            }
+          }
+        },
+        {
+          "name": "preselect",
+          "label": "按处置方案自动预选（不点击出售）",
+          "pipeline_override": {
+            "PetitGlenSellDishes": {
+              "custom_action_param": {
+                "mode": "preselect",
+                "auto_confirm_sell": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSellDishes_PlanJson": {
+      "type": "input",
+      "label": "预选处置方案 JSON",
+      "description": "由菜谱工作台「料理处置」面板一键下发的预选 JSON；仅在运行模式为「按处置方案自动预选」时生效，严禁携带自动出售标志。",
+      "inputs": [
+        {
+          "name": "plan_json",
+          "label": "预选方案 JSON（可由料理处置面板下发）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitGlenSellDishes": {
+          "custom_action_param": {
+            "plan_json": "{plan_json}"
+          }
+        }
+      }
+    },
+    "GlenSellDishes_ProtectBuff": {
+      "type": "switch",
+      "label": "保护增益料理",
+      "description": "开启后（默认）预选阶段硬跳过所有带效果增益的料理，避免误售高价值增益菜。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitGlenSellDishes": {
+              "custom_action_param": {
+                "protect_buff": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitGlenSellDishes": {
+              "custom_action_param": {
+                "protect_buff": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSellDishes_ProtectMiracle": {
+      "type": "switch",
+      "label": "保护奇迹盛宴",
+      "description": "开启后（默认）预选阶段硬跳过所有奇迹盛宴料理，避免误售稀有料理。",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启（推荐）",
+          "pipeline_override": {
+            "PetitGlenSellDishes": {
+              "custom_action_param": {
+                "protect_miracle": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "PetitGlenSellDishes": {
+              "custom_action_param": {
+                "protect_miracle": false
               }
             }
           }

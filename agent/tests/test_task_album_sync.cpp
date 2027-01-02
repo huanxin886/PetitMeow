@@ -1320,6 +1320,264 @@ int main() {
         }
     }
 
+    // 14. PR #1917 棕色笔刷包围掩膜识别金字 MAX + 金色底盘抗干扰 + 单格 JPEG 裁剪校验与每页签 32 张上限
+    {
+        auto draw_brown_brush_with_gold_max = [](petit::Image& img, const petit::Rect& text_box, bool with_gold_plate) {
+            const int cx = text_box.x + text_box.w / 2;
+            const int bx0 = cx - 26;
+            const int bx1 = cx + 26;
+            const int by0 = text_box.y - 26;
+            const int by1 = text_box.y - 8;
+
+            if (with_gold_plate) {
+                // 模拟金色底盘大面积高亮金黄背景（如美丽月蝶鱼/巨骨舌鱼/鳄雀鳝）
+                for (int y = text_box.y - 42; y < text_box.y - 3; ++y) {
+                    for (int x = cx - 54; x < cx + 54; ++x) {
+                        if (x >= 0 && x < img.width() && y >= 0 && y < img.height()) {
+                            img.set_bgr(x, y, 45, 195, 245);
+                        }
+                    }
+                }
+            }
+            // 绘制深暖棕色笔刷底条（BGR: B=32, G=62, R=108 -> H≈15, S≈179, V=108）
+            for (int y = by0; y < by1; ++y) {
+                for (int x = bx0; x < bx1; ++x) {
+                    img.set_bgr(x, y, 32, 62, 108);
+                }
+            }
+            // 在棕色笔刷内部绘制金字 M A X 笔画（BGR: B=28, G=208, R=252 -> H≈24, S≈227, V=252）
+            auto put_gold = [&](int x, int y) {
+                img.set_bgr(x, y, 28, 208, 252);
+            };
+            const int gy0 = by0 + 4;
+            const int gy1 = by1 - 4;
+            // 'M' (cx - 17 .. cx - 9)
+            for (int y = gy0; y < gy1; ++y) {
+                put_gold(cx - 17, y);
+                put_gold(cx - 16, y);
+                put_gold(cx - 10, y);
+                put_gold(cx - 9, y);
+            }
+            put_gold(cx - 15, gy0 + 1);
+            put_gold(cx - 14, gy0 + 2);
+            put_gold(cx - 13, gy0 + 3);
+            put_gold(cx - 12, gy0 + 2);
+            put_gold(cx - 11, gy0 + 1);
+            // 'A' (cx - 5 .. cx + 3)
+            for (int y = gy0; y < gy1; ++y) {
+                put_gold(cx - 5, y);
+                put_gold(cx - 4, y);
+                put_gold(cx + 2, y);
+                put_gold(cx + 3, y);
+            }
+            for (int x = cx - 4; x <= cx + 2; ++x) {
+                put_gold(x, gy0);
+                put_gold(x, (gy0 + gy1) / 2);
+            }
+            // 'X' (cx + 7 .. cx + 15)
+            const int h = gy1 - gy0;
+            for (int i = 0; i < h; ++i) {
+                put_gold(cx + 7 + i, gy0 + i);
+                put_gold(cx + 8 + i, gy0 + i);
+                put_gold(cx + 15 - i, gy0 + i);
+                put_gold(cx + 14 - i, gy0 + i);
+            }
+        };
+
+        // 14a. 纯棕色笔刷+金字 MAX、金色底盘+棕色笔刷+金字 MAX 均命中；纯金色底盘无棕色笔刷、三星普卡、实心金条均拒绝
+        {
+            petit::CoordMapper mapper(1280, 720);
+            petit::Image frame(1280, 720, 3);
+            frame.fill_bgr(220, 224, 228);
+
+            const petit::Rect box_radiant_plain{180, 340, 100, 24};
+            const petit::Rect box_radiant_gold_plate{380, 340, 100, 24};
+            const petit::Rect box_gold_plate_only{580, 340, 100, 24};
+            const petit::Rect box_three_stars{780, 340, 100, 24};
+            const petit::Rect box_solid_gold_bar{980, 340, 100, 24};
+
+            draw_brown_brush_with_gold_max(frame, box_radiant_plain, /*with_gold_plate=*/false);
+            draw_brown_brush_with_gold_max(frame, box_radiant_gold_plate, /*with_gold_plate=*/true);
+
+            // 仅金色底盘无棕色笔刷
+            for (int y = box_gold_plate_only.y - 40; y < box_gold_plate_only.y - 4; ++y) {
+                for (int x = box_gold_plate_only.x; x < box_gold_plate_only.right(); ++x) {
+                    frame.set_bgr(x, y, 40, 198, 248);
+                }
+            }
+            // 三颗金星在浅色底上（无棕色笔刷）
+            for (int s_idx = -1; s_idx <= 1; ++s_idx) {
+                const int sx = box_three_stars.x + box_three_stars.w / 2 + s_idx * 16;
+                const int sy = box_three_stars.y - 16;
+                for (int dy = -3; dy <= 3; ++dy) {
+                    for (int dx = -3; dx <= 3; ++dx) {
+                        frame.set_bgr(sx + dx, sy + dy, 30, 205, 250);
+                    }
+                }
+            }
+            // 棕色笔刷内实心金条（无字形镂空与多连通分量）
+            {
+                const int cx = box_solid_gold_bar.x + box_solid_gold_bar.w / 2;
+                for (int y = box_solid_gold_bar.y - 26; y < box_solid_gold_bar.y - 8; ++y) {
+                    for (int x = cx - 26; x < cx + 26; ++x) {
+                        frame.set_bgr(x, y, 32, 62, 108);
+                    }
+                }
+                for (int y = box_solid_gold_bar.y - 22; y < box_solid_gold_bar.y - 12; ++y) {
+                    for (int x = cx - 18; x < cx + 18; ++x) {
+                        frame.set_bgr(x, y, 28, 208, 252);
+                    }
+                }
+            }
+
+            expect_true(petit::is_album_creature_radiant_max(frame.view(), box_radiant_plain, mapper),
+                        "14a brown brush with gold MAX must be detected");
+            expect_true(petit::is_album_creature_radiant_max(frame.view(), box_radiant_gold_plate, mapper),
+                        "14a gold plate + brown brush with gold MAX must be recovered via enclosure mask");
+            expect_true(!petit::is_album_creature_radiant_max(frame.view(), box_gold_plate_only, mapper),
+                        "14a gold plate without brown brush must not trigger false MAX");
+            expect_true(!petit::is_album_creature_radiant_max(frame.view(), box_three_stars, mapper),
+                        "14a normal 3-star badge without brown brush must not trigger false MAX");
+            expect_true(!petit::is_album_creature_radiant_max(frame.view(), box_solid_gold_bar, mapper),
+                        "14a solid gold rectangle without letter gaps must not trigger false MAX");
+        }
+
+        // 14b. JPEG 编码与魔数/体积校验（单格原图 <= kAlbumCropMaxBytes 且不含整屏与 UID）
+        {
+            petit::CoordMapper mapper(1280, 720);
+            petit::Image frame(1280, 720, 3);
+            frame.fill_bgr(190, 205, 220);
+            const petit::Rect cell_box{220, 320, 96, 24};
+            draw_brown_brush_with_gold_max(frame, cell_box, true);
+
+            const auto raw_jpeg = petit::encode_bgr_to_baseline_jpeg(
+                frame.subview(petit::Rect{180, 200, 112, 120}), 68);
+            expect_true(petit::validate_album_jpeg_bytes(raw_jpeg),
+                        "14b encoded baseline JPEG must pass SOI/EOI/size validation");
+
+            std::vector<std::uint8_t> bad_magic = {0x89, 0x50, 0x4E, 0x47, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xD9};
+            expect_true(!petit::validate_album_jpeg_bytes(bad_magic),
+                        "14b PNG magic bytes must be rejected by JPEG validator");
+
+            std::vector<std::uint8_t> oversized(petit::kAlbumCropMaxBytes + 8u, 0x00u);
+            oversized[0] = 0xFFu;
+            oversized[1] = 0xD8u;
+            oversized[2] = 0xFFu;
+            oversized[oversized.size() - 2] = 0xFFu;
+            oversized[oversized.size() - 1] = 0xD9u;
+            expect_true(!petit::validate_album_jpeg_bytes(oversized),
+                        "14b oversized JPEG exceeding kAlbumCropMaxBytes must be rejected");
+
+            const auto crop = petit::build_album_review_crop(
+                frame.view(), cell_box, mapper, "fish", "2草鱼", "草鱼", true, false, true);
+            expect_true(crop.has_value(), "14b single-cell review crop must be created");
+            if (crop.has_value()) {
+                expect_true(crop->width > 0 && crop->width <= petit::kAlbumCropMaxDim &&
+                                crop->height > 0 && crop->height <= petit::kAlbumCropMaxDim,
+                            "14b crop dimensions must be clamped within single-cell limit");
+                expect_true(crop->jpeg_base64.rfind("/9j/", 0) == 0,
+                            "14b base64 JPEG must start with /9j/ (FF D8 FF)");
+                expect_true(crop->has_max_badge, "14b crop must preserve has_max_badge");
+            }
+            const auto uid_crop = petit::build_album_review_crop(
+                frame.view(), cell_box, mapper, "fish", "UID:500000001", "", false, false, false);
+            expect_true(!uid_crop.has_value(), "14b crop containing 9-digit UID text must be refused");
+        }
+
+        // 14c. 端到端扫描上报 radiant_species + unmatched_crops 且单页签严格封顶 32 张
+        {
+            petit::CoordMapper mapper(1280, 720);
+            petit::Image radiant_frame(1280, 720, 3);
+            radiant_frame.fill_bgr(215, 220, 225);
+            const petit::Rect radiant_box{160, 320, 96, 24};
+            draw_brown_brush_with_gold_max(radiant_frame, radiant_box, /*with_gold_plate=*/true);
+
+            class RadiantFrames final : public petit::IFrameSource {
+            public:
+                petit::Image tpl;
+                petit::Result<petit::Image> capture() override {
+                    return petit::Result<petit::Image>::success(tpl.clone());
+                }
+            } frames;
+            frames.tpl = std::move(radiant_frame);
+
+            class RadiantAndManyUnmatchedOcr final : public petit::IOcrProvider {
+            public:
+                petit::Rect max_box;
+                std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+                    if (roi.y < 50 && roi.h < 120) {
+                        return {
+                            petit::OcrHit{"生物", petit::Rect{90, 20, 60, 24}, 0.98},
+                            petit::OcrHit{"水生 2/139", petit::Rect{90, 48, 160, 24}, 0.98},
+                        };
+                    }
+                    std::vector<petit::OcrHit> hits;
+                    hits.push_back(petit::OcrHit{"红纹刺鳅", max_box, 0.97});
+                    hits.push_back(petit::OcrHit{"银鲳", petit::Rect{360, 320, 80, 24}, 0.96});
+                    // 故意注入 40 条未命中条目，验证单页签裁剪图上限严格封顶为 32 张
+                    for (int i = 0; i < 40; ++i) {
+                        const int col = i % 6;
+                        const int row = i / 6;
+                        hits.push_back(petit::OcrHit{
+                            "误读鱼_" + std::to_string(i),
+                            petit::Rect{180 + col * 140, 220 + row * 48, 90, 22},
+                            0.85,
+                        });
+                    }
+                    return hits;
+                }
+            } ocr;
+            ocr.max_box = radiant_box;
+
+            FakeClock clock;
+            MockTouch touch;
+            petit::TouchGuard guard(touch, petit::BackendCapability{});
+            std::vector<std::string> logs;
+            petit::TaskContext ctx{};
+            ctx.clock = &clock;
+            ctx.touch = &guard;
+            ctx.frames = &frames;
+            ctx.ocr = &ocr;
+            ctx.mapper = &mapper;
+            ctx.log = [&](std::string_view line) { logs.emplace_back(line); };
+
+            petit::AlbumSyncConfig cfg{};
+            cfg.categories = {"fish"};
+            cfg.verify_entry = false;
+            cfg.max_pages_per_category = 1;
+
+            const auto res = petit::run_album_sync(ctx, cfg, &cat);
+            expect_true(res.ok, "14c radiant + unmatched crops sync should succeed");
+            expect_true(res.radiant_species.size() == 1 && res.radiant_species[0] == "红纹刺鳅",
+                        "14c only radiant species with brown-brush gold MAX should be recorded");
+            expect_true(res.unmatched_crops.size() == petit::kAlbumMaxCropsPerTab,
+                        "14c unmatched_crops must be capped at exactly 32 per tab");
+            const auto tab_it = res.tab_telemetry.find("fish");
+            expect_true(tab_it != res.tab_telemetry.end() &&
+                            tab_it->second.radiant_names.size() == 1 &&
+                            tab_it->second.unmatched_crops.size() == petit::kAlbumMaxCropsPerTab,
+                        "14c tab telemetry must carry radiant_names and 32-capped unmatched_crops");
+
+            bool saw_radiant_and_crops_json = false;
+            for (const auto& line : logs) {
+                if (line.find("album_sync_done") == std::string::npos) continue;
+                const std::size_t brace = line.find('{');
+                if (brace == std::string::npos) continue;
+                auto parsed = petit::parse_json(std::string_view(line).substr(brace));
+                if (!parsed.ok() || !parsed.value.is_object()) continue;
+                const auto* rad = parsed.value.find("radiant_species");
+                const auto* crops = parsed.value.find("unmatched_crops");
+                if (rad && rad->is_array() && rad->as_array().size() == 1 &&
+                    rad->as_array()[0].as_string() == "红纹刺鳅" &&
+                    crops && crops->is_array() && crops->as_array().size() == petit::kAlbumMaxCropsPerTab) {
+                    saw_radiant_and_crops_json = true;
+                }
+            }
+            expect_true(saw_radiant_and_crops_json,
+                        "14c album_sync_done JSON must emit radiant_species and 32-capped unmatched_crops");
+        }
+    }
+
     if (g_failures == 0) {
         std::cout << "[PASS] test_task_album_sync (all checks passed)\n";
         return 0;

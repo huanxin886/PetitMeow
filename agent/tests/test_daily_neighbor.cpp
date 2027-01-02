@@ -10,6 +10,7 @@
 
 #include "petit/coord_mapper.hpp"
 #include "petit/image.hpp"
+#include "petit/neighbor_ext.hpp"
 #include "petit/perception/onnx/backpack_item_recognizer.hpp"
 #include "petit/task_daily_neighbor.hpp"
 #include "petit/touch_guard.hpp"
@@ -1838,6 +1839,440 @@ void test_a2_1_legacy_ocr_rarity_guard_and_auto_extended_fail_closed() {
     }
 }
 
+void test_w3_neighbor_ext_config_and_ability_metadata() {
+    // 1. 默认配置全部扩展开关关闭（100% 向后兼容既有每日友邻任务）
+    const auto def = petit::NeighborExtConfig::from_json("{}");
+    EXPECT_TRUE(!def.accept_requests);
+    EXPECT_TRUE(!def.use_special_ability);
+    EXPECT_TRUE(!def.invite_companion);
+    EXPECT_TRUE(def.ability_doll_exchange);
+    EXPECT_TRUE(def.ability_hat_blindbox);
+    EXPECT_TRUE(def.ability_lucky_stone);
+    EXPECT_TRUE(def.ability_traffic_quiz);
+    EXPECT_EQ(def.rebeier_max_stones, 3);
+    EXPECT_TRUE(def.emit_daily_report);
+
+    // 2. 兼容 PC 别名与移动端新参数 + 上下界钳位
+    const auto pc_alias = petit::NeighborExtConfig::from_json(
+        R"({"visit_accept_requests":true,"visit_special":true,"visit_invite":true,"rebeier_max_stones":9,"companion_target":"棉朵莉","day_key_override":"2026-04-12"})");
+    EXPECT_TRUE(pc_alias.accept_requests);
+    EXPECT_TRUE(pc_alias.use_special_ability);
+    EXPECT_TRUE(pc_alias.invite_companion);
+    EXPECT_EQ(pc_alias.rebeier_max_stones, 3);
+    EXPECT_EQ(pc_alias.day_key_override, std::string("2026-04-12"));
+
+    const auto mobile_cfg = petit::NeighborExtConfig::from_json(
+        R"({"accept_requests":true,"use_special_ability":true,"invite_companion":false,"ability_lucky_stone":false,"rebeier_max_stones":0})");
+    EXPECT_TRUE(mobile_cfg.accept_requests);
+    EXPECT_TRUE(mobile_cfg.use_special_ability);
+    EXPECT_TRUE(!mobile_cfg.invite_companion);
+    EXPECT_TRUE(!mobile_cfg.ability_lucky_stone);
+    EXPECT_EQ(mobile_cfg.rebeier_max_stones, 1);
+
+    // 3. 友邻 ID / 名称双向映射与特殊能力判定
+    EXPECT_EQ(petit::neighbor_name_to_id("棉朵莉"), std::string("medowlyn"));
+    EXPECT_EQ(petit::neighbor_name_to_id("热贝儿"), std::string("rebella"));
+    EXPECT_EQ(petit::neighbor_name_to_id("多杰朗"), std::string("dorjelang"));
+    EXPECT_EQ(petit::neighbor_name_to_id("哈佩诺"), std::string("harpeno"));
+    EXPECT_EQ(petit::neighbor_id_to_name("medowlyn"), std::string("绵朵莉"));
+    EXPECT_EQ(petit::neighbor_id_to_name("mianduoli"), std::string("绵朵莉"));
+    EXPECT_EQ(petit::neighbor_id_to_name("harpeno"), std::string("哈佩诺"));
+
+    EXPECT_EQ(petit::lookup_neighbor_ability("绵朵莉"), petit::NeighborAbilityKind::DollExchange);
+    EXPECT_EQ(petit::lookup_neighbor_ability("多杰朗"), petit::NeighborAbilityKind::HatBlindBox);
+    EXPECT_EQ(petit::lookup_neighbor_ability("热贝尔"), petit::NeighborAbilityKind::LuckyStone);
+    EXPECT_EQ(petit::lookup_neighbor_ability("哈佩诺"), petit::NeighborAbilityKind::TrafficQuiz);
+    EXPECT_EQ(petit::lookup_neighbor_ability("云果"), petit::NeighborAbilityKind::None);
+    EXPECT_TRUE(!petit::neighbor_supports_any_ability("云果"));
+    EXPECT_TRUE(!petit::neighbor_supports_any_ability("鹤玉"));
+    EXPECT_TRUE(petit::neighbor_supports_any_ability("绵朵莉"));
+    EXPECT_TRUE(petit::neighbor_has_automated_ability("热贝尔"));
+    EXPECT_TRUE(!petit::neighbor_has_automated_ability("云果"));
+}
+
+void test_w3_payment_guard_and_subtask_state_machines() {
+    // 1. 付费/充值/星钻安全禁词护栏
+    EXPECT_TRUE(petit::is_neighbor_payment_risk_text("消耗60星钻立即刷新"));
+    EXPECT_TRUE(petit::is_neighbor_payment_risk_text("前往商城充值"));
+    EXPECT_TRUE(petit::is_neighbor_payment_risk_text("特惠礼包 ¥30"));
+    EXPECT_TRUE(petit::is_neighbor_payment_risk_text("只需6元即可解锁"));
+    EXPECT_TRUE(petit::is_neighbor_payment_risk_text("开通月卡"));
+    EXPECT_TRUE(!petit::is_neighbor_payment_risk_text("今日元气满满！"));
+    EXPECT_TRUE(!petit::is_neighbor_payment_risk_text("免费开启帽子盲盒"));
+    EXPECT_TRUE(!petit::is_neighbor_payment_risk_text("玩偶兑换"));
+
+    // 2. 委托接取状态机：正常接取 / 已接取 / 未刷新 / 付费阻断
+    std::optional<petit::OcrHit> click_hit;
+    {
+        std::vector<petit::OcrHit> choices = {
+            {"没问题，交给我吧", petit::Rect(760, 320, 160, 36), 0.99},
+            {"下次再说", petit::Rect(760, 380, 120, 36), 0.99},
+        };
+        std::vector<petit::OcrHit> body = {
+            {"可以帮我收集三个苹果吗？", petit::Rect(240, 520, 300, 32), 0.99},
+        };
+        EXPECT_EQ(petit::decide_neighbor_request_step(choices, body, click_hit),
+                  petit::RequestDialogStep::Accept);
+        EXPECT_TRUE(click_hit.has_value());
+    }
+    {
+        std::vector<petit::OcrHit> body = {
+            {"今天暂时没有委托哦，明天再来吧", petit::Rect(240, 520, 320, 32), 0.99},
+        };
+        EXPECT_EQ(petit::decide_neighbor_request_step({}, body, click_hit),
+                  petit::RequestDialogStep::NotRefreshed);
+    }
+    {
+        std::vector<petit::OcrHit> body = {
+            {"你已经接取了今天的委托", petit::Rect(240, 520, 280, 32), 0.99},
+        };
+        EXPECT_EQ(petit::decide_neighbor_request_step({}, body, click_hit),
+                  petit::RequestDialogStep::AlreadyAccepted);
+    }
+    {
+        std::vector<petit::OcrHit> choices = {
+            {"花费30星钻加速委托", petit::Rect(760, 320, 180, 36), 0.99},
+        };
+        EXPECT_EQ(petit::decide_neighbor_request_step(choices, {}, click_hit),
+                  petit::RequestDialogStep::PaymentBlocked);
+    }
+
+    // 3. 绵朵莉玩偶兑换状态机：兑换 / 确认 / 材料不足 / 上限 / 付费拦截
+    {
+        std::vector<petit::OcrHit> hits = {{"兑换玩偶", petit::Rect(700, 420, 120, 36), 0.99}};
+        EXPECT_EQ(petit::decide_doll_exchange_step(hits, click_hit), petit::DollExchangeStep::Exchange);
+        EXPECT_TRUE(click_hit.has_value());
+    }
+    {
+        std::vector<petit::OcrHit> hits = {{"材料不足，无法兑换", petit::Rect(500, 300, 220, 32), 0.99}};
+        EXPECT_EQ(petit::decide_doll_exchange_step(hits, click_hit), petit::DollExchangeStep::MaterialInsufficient);
+    }
+    {
+        std::vector<petit::OcrHit> hits = {{"消耗100星钻直接兑换", petit::Rect(500, 300, 220, 32), 0.99}};
+        EXPECT_EQ(petit::decide_doll_exchange_step(hits, click_hit), petit::DollExchangeStep::PaymentBlocked);
+    }
+
+    // 4. 多杰朗帽子盲盒状态机：免费开启 / 领奖 / 上限 / 付费拦截
+    {
+        std::vector<petit::OcrHit> hits = {{"免费开启盲盒", petit::Rect(600, 480, 150, 38), 0.99}};
+        EXPECT_EQ(petit::decide_hat_blindbox_step(hits, click_hit), petit::BlindBoxStep::OpenFree);
+        EXPECT_TRUE(click_hit.has_value());
+    }
+    {
+        std::vector<petit::OcrHit> hits = {{"今日次数已用完，明天再来", petit::Rect(480, 360, 240, 34), 0.99}};
+        EXPECT_EQ(petit::decide_hat_blindbox_step(hits, click_hit), petit::BlindBoxStep::LimitReached);
+    }
+    {
+        std::vector<petit::OcrHit> hits = {{"购买星钻继续抽取", petit::Rect(500, 360, 220, 34), 0.99}};
+        EXPECT_EQ(petit::decide_hat_blindbox_step(hits, click_hit), petit::BlindBoxStep::PaymentBlocked);
+    }
+
+    // 5. 热贝尔好运猜猜石状态机：开石 / 达到用户配置上限 / 今日已用完 / 付费拦截
+    {
+        std::vector<petit::OcrHit> hits = {{"敲开猜猜石", petit::Rect(600, 460, 140, 36), 0.99}};
+        EXPECT_EQ(petit::decide_lucky_stone_step(hits, 0, 3, click_hit), petit::LuckyStoneStep::CrackStone);
+        EXPECT_EQ(petit::decide_lucky_stone_step(hits, 1, 1, click_hit), petit::LuckyStoneStep::MaxStonesReached);
+        EXPECT_EQ(petit::decide_lucky_stone_step(hits, 2, 2, click_hit), petit::LuckyStoneStep::MaxStonesReached);
+        EXPECT_EQ(petit::decide_lucky_stone_step(hits, 3, 3, click_hit), petit::LuckyStoneStep::MaxStonesReached);
+    }
+    {
+        std::vector<petit::OcrHit> hits = {{"今日开石次数已用完", petit::Rect(500, 320, 200, 32), 0.99}};
+        EXPECT_EQ(petit::decide_lucky_stone_step(hits, 1, 3, click_hit), petit::LuckyStoneStep::LimitReached);
+        EXPECT_EQ(petit::decide_lucky_stone_step(hits, 1, 1, click_hit), petit::LuckyStoneStep::LimitReached);
+    }
+    {
+        std::vector<petit::OcrHit> hits = {{"使用星钻额外开石", petit::Rect(500, 320, 200, 32), 0.99}};
+        EXPECT_EQ(petit::decide_lucky_stone_step(hits, 1, 3, click_hit), petit::LuckyStoneStep::PaymentBlocked);
+    }
+
+    // 6. 哈佩诺交通问答决策器：正向题、反向「错误行为」题、禁止选中付费词
+    {
+        const auto d1 = petit::choose_traffic_quiz_answer(
+            "路口红灯亮起时，应该怎么做？",
+            {"加速冲过去", "停车等待绿灯", "直接逆行绕路"});
+        EXPECT_TRUE(d1.matched);
+        EXPECT_EQ(d1.choice_index, 1);
+
+        const auto d2 = petit::choose_traffic_quiz_answer(
+            "以下哪项交通行为是错误的？",
+            {"走斑马线并观察来车", "翻越护栏横穿马路", "佩戴头盔靠右行驶"});
+        EXPECT_TRUE(d2.matched);
+        EXPECT_EQ(d2.choice_index, 1);
+
+        const auto d3 = petit::choose_traffic_quiz_answer(
+            "经过学校门口斑马线应该怎么做？",
+            {"花60星钻跳过本题", "减速慢行并礼让行人"});
+        EXPECT_TRUE(d3.matched);
+        EXPECT_EQ(d3.choice_index, 1);
+    }
+
+    // 7. 邀请同行入口与已在同行态区分
+    EXPECT_TRUE(petit::is_neighbor_companion_entry("邀你同行"));
+    EXPECT_TRUE(petit::is_neighbor_companion_entry("一起散步吧"));
+    EXPECT_TRUE(!petit::is_neighbor_companion_entry("结束同行"));
+    EXPECT_TRUE(petit::is_neighbor_companion_already_active("结束同行"));
+    EXPECT_TRUE(!petit::is_neighbor_companion_entry("花费星钻邀请同行"));
+
+    // 8. 结构化日报事件 JSON 序列化校验（phase = "neighbor_daily_report"）
+    petit::NeighborDailyReport report{};
+    report.day_key = "2026-04-12";
+    petit::NeighborDailyReportRow row{};
+    row.neighbor_id = "rebella";
+    row.neighbor_name = "热贝尔";
+    row.request.status = petit::NeighborTaskStatus::Accepted;
+    row.request.reason_code = "ok";
+    row.chat.status = petit::NeighborTaskStatus::Done;
+    row.gift.status = petit::NeighborTaskStatus::Done;
+    row.gift.item_name = "流金石";
+    row.special.status = petit::NeighborTaskStatus::LimitReached;
+    row.special.reason_code = "stones_exhausted";
+    row.special.stone_count = 3;
+    row.companion.status = petit::NeighborTaskStatus::Done;
+    report.rows.push_back(row);
+
+    const petit::JsonValue ev = petit::build_neighbor_daily_report_event_json(report);
+    EXPECT_EQ(ev.find("phase")->as_string(), std::string("neighbor_daily_report"));
+    EXPECT_EQ(ev.find("day_key")->as_string(), std::string("2026-04-12"));
+    EXPECT_EQ(ev.find("rows")->as_array().size(), 1u);
+    const auto& r0 = ev.find("rows")->as_array()[0];
+    EXPECT_EQ(r0.find("neighbor_id")->as_string(), std::string("rebella"));
+    EXPECT_EQ(r0.find("request")->find("status")->as_string(), std::string("accepted"));
+    EXPECT_EQ(r0.find("special")->find("stone_count")->as_int(-1), 3);
+}
+
+void test_w3_neighbor_pref_scan_parsing_and_zero_guess_invariant() {
+    // 1. 内置 10 位星湾友邻图鉴目录完整性
+    const auto& catalog = petit::builtin_neighbor_pref_catalog();
+    EXPECT_EQ(catalog.size(), 10u);
+    const auto yg = petit::lookup_neighbor_pref_catalog("云果");
+    EXPECT_TRUE(yg.has_value());
+    EXPECT_EQ(yg->id, std::string("yunguo"));
+    EXPECT_EQ(petit::neighbor_pref_gift_key(yg->love_items, "苹果"), std::string("30161"));
+    EXPECT_EQ(petit::neighbor_pref_gift_key(yg->love_items, "绿色"), std::string("#绿色"));
+
+    // 2. 颜色/宽度分类器（对齐 PC mark_of）
+    const auto shown_item = petit::classify_pref_mark_color(36, 0.0, 12.0, 28.0);
+    EXPECT_TRUE(shown_item.has_value() && shown_item->first && shown_item->second);
+    const auto shown_tag = petit::classify_pref_mark_color(72, 42.0, 52.0, 48.0);
+    EXPECT_TRUE(shown_tag.has_value() && !shown_tag->first && shown_tag->second);
+    const auto hidden_item = petit::classify_pref_mark_color(36, 15.0, 16.0, 14.0);
+    EXPECT_TRUE(hidden_item.has_value() && hidden_item->first && !hidden_item->second);
+    const auto hidden_tag = petit::classify_pref_mark_color(68, 16.0, 18.0, 15.0);
+    EXPECT_TRUE(hidden_tag.has_value() && !hidden_tag->first && !hidden_tag->second);
+    const auto fading = petit::classify_pref_mark_color(36, 50.0, 50.0, 50.0);
+    EXPECT_TRUE(!fading.has_value());
+
+    // 3. 零猜测归并算法：
+    // 3a) 标签数量完全等于目录（2 个：黑色/塑料），1 个已解锁「黑色」，1 个未解锁问号 -> 塑料确定为 false
+    std::vector<petit::NeighborPrefMark> exact_marks = {
+        {false, true, "黑色", 900, 68},
+        {false, false, "", 980, 68},
+    };
+    const auto diff_exact = petit::resolve_pref_section_found_out(exact_marks, {}, {"黑色", "塑料"});
+    EXPECT_EQ(diff_exact.found.size(), 2u);
+    EXPECT_TRUE(diff_exact.found.at("#黑色"));
+    EXPECT_TRUE(!diff_exact.found.at("#塑料"));
+    EXPECT_TRUE(diff_exact.odd.empty());
+
+    // 3b) 页面少读出 1 个标记（共 1 个标记而目录有 2 个）-> 只确认已显示的，绝不瞎猜其余项为 false
+    std::vector<petit::NeighborPrefMark> partial_marks = {
+        {false, true, "黑色", 900, 68},
+    };
+    const auto diff_partial = petit::resolve_pref_section_found_out(partial_marks, {}, {"黑色", "塑料"});
+    EXPECT_EQ(diff_partial.found.size(), 1u);
+    EXPECT_TRUE(diff_partial.found.at("#黑色"));
+    EXPECT_TRUE(diff_partial.found.count("#塑料") == 0u);
+
+    // 3c) 出现未认准图标（name=""）-> 记入 odd 且不把剩余问号误判为 false
+    std::vector<petit::NeighborPrefMark> odd_marks = {
+        {true, true, "苹果", 900, 36},
+        {true, true, "", 950, 36},
+        {true, false, "", 1000, 36},
+        {true, false, "", 1050, 36},
+    };
+    const auto diff_odd = petit::resolve_pref_section_found_out(odd_marks, yg->love_items, {});
+    EXPECT_EQ(diff_odd.found.size(), 1u);
+    EXPECT_TRUE(diff_odd.found.at("30161"));
+    EXPECT_EQ(diff_odd.odd.size(), 1u);
+
+    // 4. 合成 1280x720 资料页帧测试：黄色头像环定位 + 喜好/好感/反感行解析 + 入住态检测
+    petit::CoordMapper mapper(1280, 720);
+    petit::Image frame(1280, 720, 3, 45); // 深色资料页底色 BGR=(45,45,45)
+    // 顶部头像选中黄色光环（中心 x=530, y=40, 宽 58, 高 58）
+    fill_rect_bgr(frame, 501, 11, 58, 58, 60, 200, 245);
+    const auto ring_x = petit::detect_starbay_selected_face_ring_x(frame.view(), mapper);
+    EXPECT_TRUE(ring_x.has_value());
+    EXPECT_TRUE(*ring_x >= 520 && *ring_x <= 540);
+
+    // 绘出云果 3 个区段（喜爱 y=150，好感 y=260，反感 y=380，关于 y=500）的标记：
+    // 喜爱第 1 行 y=197：4 个未解锁圆形物品（宽 36，off=(+15,+16,+14) -> BGR=(60,61,59)）
+    for (int i = 0; i < 4; ++i) {
+        fill_rect_bgr(frame, 900 + i * 52, 197 - 16, 36, 32, 60, 61, 59);
+    }
+    // 好感第 1 行 y=307：1 个已解锁标签「绿色」（宽 68，off=(+45,+55,+48) -> BGR=(90,100,93)）
+    fill_rect_bgr(frame, 900, 307 - 16, 68, 32, 90, 100, 93);
+    // 反感第 1 行 y=427：1 个已解锁标签「黑色」+ 1 个未解锁标签（共 2 个，与目录条数一致）
+    fill_rect_bgr(frame, 900, 427 - 16, 68, 32, 90, 100, 93);
+    fill_rect_bgr(frame, 990, 427 - 16, 68, 32, 60, 61, 59);
+
+    std::vector<petit::OcrHit> panel_hits = {
+        {"云果", petit::Rect(900, 80, 90, 38), 0.99},
+        {"喜爱", petit::Rect(890, 138, 60, 24), 0.99},
+        {"好感", petit::Rect(890, 248, 60, 24), 0.99},
+        {"绿色", petit::Rect(910, 295, 48, 22), 0.99},
+        {"反感", petit::Rect(890, 368, 60, 24), 0.99},
+        {"黑色", petit::Rect(910, 415, 48, 22), 0.99},
+        {"关于", petit::Rect(890, 488, 60, 24), 0.99},
+    };
+    std::vector<petit::OcrHit> menu_hits = {
+        {"资料", petit::Rect(40, 160, 60, 26), 0.99},
+        {"交换日记", petit::Rect(40, 220, 90, 26), 0.99},
+    };
+    const auto parsed = petit::parse_neighbor_profile_page("云果", frame.view(), mapper, panel_hits, menu_hits, {});
+    EXPECT_TRUE(parsed.clear);
+    EXPECT_EQ(parsed.neighbor_id, std::string("yunguo"));
+    EXPECT_TRUE(parsed.settled.has_value() && *parsed.settled);
+    EXPECT_EQ(parsed.found.at("love").size(), 4u);
+    EXPECT_TRUE(!parsed.found.at("love").at("30161"));
+    EXPECT_TRUE(parsed.found.at("like").at("#绿色"));
+    EXPECT_EQ(parsed.found.at("like").size(), 1u); // 好感仅画 1 格，零猜测不补其余 5 项
+    EXPECT_TRUE(parsed.found.at("dislike").at("#黑色"));
+    EXPECT_TRUE(!parsed.found.at("dislike").at("#塑料"));
+
+    // 5. 事件 JSON 序列化校验（phase = "neighbor_pref_scan_result"）
+    petit::NeighborPrefScanResult scan_res{};
+    scan_res.ok = true;
+    scan_res.neighbors_scanned = 1;
+    scan_res.complete_coverage = false;
+    scan_res.readings.push_back(parsed);
+    const petit::JsonValue sev = petit::build_neighbor_pref_scan_event_json(scan_res);
+    EXPECT_EQ(sev.find("phase")->as_string(), std::string("neighbor_pref_scan_result"));
+    EXPECT_TRUE(sev.find("settled")->find("yunguo")->as_bool(false));
+    EXPECT_TRUE(sev.find("results")->find("yunguo")->find("dislike")->find("#黑色")->as_bool(false));
+}
+
+void test_w3_rebeier_max_stones_distinguishes_user_cap_from_exhausted() {
+    class LocalClock final : public petit::IClock {
+    public:
+        double now = 100.0;
+        double now_s() const override { return now; }
+        void sleep_s(double s) override {
+            if (s > 0.0) now += s;
+        }
+    };
+    class LocalTouch final : public petit::ITouchBackend {
+    public:
+        std::function<void(int, int)> on_click;
+        bool touch_down(int, int, int, int) override { return true; }
+        bool touch_move(int, int, int, int) override { return true; }
+        bool touch_up(int) override { return true; }
+        bool click(int x, int y, int, int) override {
+            if (on_click) on_click(x, y);
+            return true;
+        }
+        bool swipe(int, int, int, int, int, int, int) override { return true; }
+    };
+    class LocalFrames final : public petit::IFrameSource {
+    public:
+        petit::Image frame{1280, 720, 3, 50};
+        petit::Result<petit::Image> capture() override { return petit::Result<petit::Image>::success(frame.clone()); }
+    };
+    class LocalOcr final : public petit::IOcrProvider {
+    public:
+        std::function<std::vector<petit::OcrHit>(const petit::Rect&)> fn;
+        std::vector<petit::OcrHit> recognize(const petit::ImageView&, const petit::Rect& roi) override {
+            return fn ? fn(roi) : std::vector<petit::OcrHit>{};
+        }
+    };
+
+    const std::vector<petit::OcrHit> submenu = {
+        {"好运猜猜石", petit::Rect(760, 340, 150, 36), 0.99},
+    };
+
+    auto run_scenario = [&](int max_stones, int exhaust_after_claims) {
+        LocalClock clock;
+        LocalTouch touch_backend;
+        petit::TouchGuard touch_guard(touch_backend, petit::BackendCapability{});
+        LocalFrames frames;
+        petit::CoordMapper mapper(1280, 720);
+
+        // 0=待开石, 1=弹出获得奖励, 2=再来一次, 3=已退出主世界
+        int stage = 0;
+        int claims = 0;
+        touch_backend.on_click = [&](int x, int y) {
+            if (x >= 760 && x <= 910 && y >= 340 && y <= 376) {
+                stage = (exhaust_after_claims == 0) ? 99 : 0;
+                return;
+            }
+            if (stage == 0 || stage == 2) {
+                stage = 1;
+                return;
+            }
+            if (stage == 1) {
+                ++claims;
+                stage = (exhaust_after_claims >= 0 && claims >= exhaust_after_claims) ? 99 : 2;
+                return;
+            }
+            // safe_exit_ability 点击关闭后切为退出态
+            stage = 3;
+        };
+
+        LocalOcr ocr;
+        const petit::Rect reward_prompt_roi = mapper.roi("reward_prompt");
+        const petit::Rect reward_title_roi = mapper.roi("reward_title");
+        ocr.fn = [&](const petit::Rect& roi) -> std::vector<petit::OcrHit> {
+            // 奖励弹窗阶段响应 reward_prompt / reward_title ROI，让 dismiss_reward_popup 真实点击关闭弹窗
+            if (stage == 1 && (roi == reward_prompt_roi || roi == reward_title_roi)) {
+                return {{"点击空白处继续", petit::Rect(520, 610, 240, 32), 0.99}};
+            }
+            // 仅对主区域 full_roi 返回能力文本；其余小 ROI 返回空以让 safe_exit 快速完成
+            if (roi.w < 800) return {};
+            if (stage == 99) return {{"今日开石次数已用完", petit::Rect(500, 320, 220, 34), 0.99}};
+            if (stage == 0) return {{"敲开猜猜石", petit::Rect(600, 460, 140, 36), 0.99}};
+            if (stage == 1) return {{"获得流金石", petit::Rect(540, 360, 160, 34), 0.99}};
+            if (stage == 2) return {{"再来一次", petit::Rect(600, 460, 140, 36), 0.99}};
+            return {};
+        };
+
+        petit::TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch_guard;
+        ctx.clock = &clock;
+        ctx.ocr = &ocr;
+        ctx.mapper = &mapper;
+
+        petit::NeighborExtConfig cfg{};
+        cfg.use_special_ability = true;
+        cfg.ability_lucky_stone = true;
+        cfg.rebeier_max_stones = max_stones;
+        return petit::execute_neighbor_special_ability(ctx, "热贝尔", cfg, submenu);
+    };
+
+    // 1. 用户配置上限 1 颗：保留真实 stone_count=1，绝不误报 3/3 耗尽
+    const auto cap1 = run_scenario(/*max_stones=*/1, /*exhaust_after_claims=*/-1);
+    EXPECT_EQ(cap1.status, petit::NeighborTaskStatus::Done);
+    EXPECT_TRUE(cap1.stone_count.has_value() && *cap1.stone_count == 1);
+    EXPECT_EQ(cap1.reason_code, std::string("max_stones_reached"));
+
+    // 2. 用户配置上限 2 颗：保留真实 stone_count=2
+    const auto cap2 = run_scenario(/*max_stones=*/2, /*exhaust_after_claims=*/-1);
+    EXPECT_EQ(cap2.status, petit::NeighborTaskStatus::Done);
+    EXPECT_TRUE(cap2.stone_count.has_value() && *cap2.stone_count == 2);
+    EXPECT_EQ(cap2.reason_code, std::string("max_stones_reached"));
+
+    // 3. 游戏直接提示今日次数已用完（0 颗）：记 3/3 耗尽且状态 LimitReached
+    const auto exhausted0 = run_scenario(/*max_stones=*/3, /*exhaust_after_claims=*/0);
+    EXPECT_EQ(exhausted0.status, petit::NeighborTaskStatus::LimitReached);
+    EXPECT_TRUE(exhausted0.stone_count.has_value() && *exhausted0.stone_count == 3);
+    EXPECT_EQ(exhausted0.reason_code, std::string("stones_exhausted"));
+
+    // 4. 开 1 颗后游戏提示今日次数已用完：记 max(1, 3)=3 + stones_exhausted + Done
+    const auto exhausted1 = run_scenario(/*max_stones=*/3, /*exhaust_after_claims=*/1);
+    EXPECT_EQ(exhausted1.status, petit::NeighborTaskStatus::Done);
+    EXPECT_TRUE(exhausted1.stone_count.has_value() && *exhausted1.stone_count == 3);
+    EXPECT_EQ(exhausted1.reason_code, std::string("stones_exhausted"));
+}
+
 } // namespace
 
 int main() {
@@ -1852,6 +2287,10 @@ int main() {
     test_pr1887_scroll_caps_and_stagnant_grid_retry_accounting();
     test_pr1887_item_and_total_deadlines_stop_early();
     test_a2_1_legacy_ocr_rarity_guard_and_auto_extended_fail_closed();
+    test_w3_neighbor_ext_config_and_ability_metadata();
+    test_w3_payment_guard_and_subtask_state_machines();
+    test_w3_neighbor_pref_scan_parsing_and_zero_guess_invariant();
+    test_w3_rebeier_max_stones_distinguishes_user_cap_from_exhausted();
     if (g_failed != 0) {
         std::fprintf(stderr, "test_daily_neighbor FAILED (%d failures)\n", g_failed);
         return 1;

@@ -16,14 +16,14 @@ constexpr std::string_view to_string(TaskMaturity maturity) noexcept {
     return task_maturity_to_string(maturity);
 }
 
-// 49 项对外任务的静态只读元数据（对齐 9 业务域与 8 大 PI 分组）。
+// 60 项对外任务的静态只读元数据（对齐 9 业务域与 8 大 PI 分组）。
 struct TaskDescriptor {
     std::string_view name;
     std::string_view domain;
     TaskMaturity maturity;
 };
 
-inline constexpr std::size_t kTaskDescriptorCount = 57;
+inline constexpr std::size_t kTaskDescriptorCount = 60;
 
 inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescriptors = {{
     // lifecycle (4): 3 stable, 1 experimental
@@ -41,7 +41,7 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitInlandLakeFishing", "fishing", TaskMaturity::New},
     {"PetitSixPondFishing", "fishing", TaskMaturity::Experimental},
 
-    // routine (19): 8 stable, 4 new, 7 experimental
+    // routine (22): 8 stable, 7 new, 7 experimental
     {"PetitClaimMail", "routine", TaskMaturity::Stable},
     {"PetitClaimEvents", "routine", TaskMaturity::Stable},
     {"PetitClaimFootprints", "routine", TaskMaturity::Stable},
@@ -54,7 +54,9 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitOpenMeteors", "routine", TaskMaturity::New},
     {"PetitDailyFriendChat", "routine", TaskMaturity::New},
     {"PetitDailyNeighbor", "routine", TaskMaturity::New},
+    {"PetitNeighborPreferenceScan", "routine", TaskMaturity::New},
     {"PetitBackpackScan", "routine", TaskMaturity::New},
+    {"PetitFurnitureDyeing", "routine", TaskMaturity::New},
     {"PetitExtStarAnchor", "routine", TaskMaturity::Experimental},
     {"PetitExtYunguoCommission", "routine", TaskMaturity::Experimental},
     {"PetitExtCropMarket", "routine", TaskMaturity::Experimental},
@@ -63,7 +65,7 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitExtNpcGift", "routine", TaskMaturity::Experimental},
     {"PetitExtLucaTree", "routine", TaskMaturity::Experimental},
 
-    // craft_shop (8): 3 stable, 5 new
+    // craft_shop (9): 3 stable, 6 new
     {"PetitAutoCooking", "craft_shop", TaskMaturity::Stable},
     {"PetitValueCook", "craft_shop", TaskMaturity::New},
     {"PetitAssistCrafting", "craft_shop", TaskMaturity::Stable},
@@ -71,6 +73,7 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitShopBulkBuy", "craft_shop", TaskMaturity::Stable},
     {"PetitShopItemScan", "craft_shop", TaskMaturity::New},
     {"PetitGlenSellDailyFish", "craft_shop", TaskMaturity::New},
+    {"PetitGlenSellDishes", "craft_shop", TaskMaturity::New},
     {"PetitStaminaResupply", "craft_shop", TaskMaturity::New},
 
     // explore (11): 8 stable, 3 new
@@ -136,6 +139,9 @@ constexpr const TaskDescriptor* find_task_descriptor_for_action(std::string_view
     }
     if (action_name == "maapetit.shop_item_scan") {
         return find_task_descriptor("PetitShopItemScan");
+    }
+    if (action_name == "maapetit.dye_furniture") {
+        return find_task_descriptor("PetitFurnitureDyeing");
     }
     return nullptr;
 }

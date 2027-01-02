@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -12,6 +15,24 @@
 #include "petit/tasks.hpp"
 
 namespace petit {
+
+// 每页签单格原图裁剪上限与安全边界（对齐上游 PR #1917：不保存整屏调试截图，严格限制单格 JPEG 体积）
+inline constexpr std::size_t kAlbumMaxCropsPerTab = 32;
+inline constexpr std::size_t kAlbumCropMaxBytes = 24u * 1024u;
+inline constexpr int kAlbumCropMaxDim = 128;
+
+// 单格原图纠错载荷（仅裁剪卡片自身区域，经魔数与体积校验后以 Base64 随同步报告上报）
+struct AlbumReviewCrop {
+    std::string tab;
+    std::string raw_text;
+    std::string suggested_name;
+    bool guessed = false;
+    bool low_confidence = false;
+    bool has_max_badge = false;
+    int width = 0;
+    int height = 0;
+    std::string jpeg_base64;
+};
 
 // 本地已缓存的图鉴分类进度（对齐上游 #752 creature_counts，仅在 owned/total 唯一匹配且非覆盖模式时跳过重扫）
 struct AlbumLocalCount {
@@ -37,13 +58,15 @@ struct AlbumSyncConfig {
     int resume_page = 0;
     // 是否在扫描前自动校验/导航至「万象收藏」页面（默认开启）
     bool verify_entry = true;
+    // 是否在扫描水生/陆地/海岸生物页签时检查名称上方棕色笔刷金字 MAX（对齐上游 PR #1917，默认开启）
+    bool check_radiant = true;
     // 各生物分类本地已知进度（键为 fish/insect/shore），对齐上游 #752 跳过未变化分类
     std::unordered_map<std::string, AlbumLocalCount> local_counts;
 
     static AlbumSyncConfig from_json(std::string_view json_text);
 };
 
-// 单个页签的图鉴扫描遥测（对齐上游 PR #1683 安全过期清理契约）
+// 单个页签的图鉴扫描遥测（对齐上游 PR #1683 安全过期清理契约与 PR #1917 焕彩/单格原图纠错契约）
 struct AlbumTabTelemetry {
     std::string category;
     // 标题栏解析出的已收集数与总数；-1 表示未解析到或存在多比例歧义
@@ -52,6 +75,10 @@ struct AlbumTabTelemetry {
     // 本页是否存在 1 字编辑距离或模糊猜测匹配
     bool guessed = false;
     std::vector<std::string> names;
+    // 本页签检测到棕色笔刷金字 MAX 的焕彩生物规范名
+    std::vector<std::string> radiant_names;
+    // 本页签未命中/低置信/疑似误读单格裁剪图（每页签最多 kAlbumMaxCropsPerTab=32 张）
+    std::vector<AlbumReviewCrop> unmatched_crops;
 };
 
 // 图鉴同步任务汇总结果
@@ -68,7 +95,9 @@ struct AlbumSyncResult {
     std::unordered_map<std::string, int> skipped_counts;
     std::unordered_map<std::string, AlbumTabTelemetry> tab_telemetry;
     std::vector<std::string> collected_names;
+    std::vector<std::string> radiant_species;
     std::vector<std::string> unmatched_names;
+    std::vector<AlbumReviewCrop> unmatched_crops;
     std::string message;
 };
 
@@ -96,6 +125,32 @@ double album_grid_frame_delta(const ImageView& prev_bgr, const ImageView& curr_b
 bool is_album_card_unlocked_color(const ImageView& frame_bgr,
                                   const Rect& text_box,
                                   const CoordMapper& mapper);
+
+// 对齐上游 PR #1917：仅检查生物名称上方「棕色笔刷包围掩膜」内部的金字 MAX 徽标，
+// 避免金色底盘干扰导致漏识或误判。
+bool is_album_creature_radiant_max(const ImageView& frame_bgr,
+                                   const Rect& text_box,
+                                   const CoordMapper& mapper);
+
+// 校验单格裁剪 JPEG 字节流（魔数 SOI FF D8 FF、尾标 EOI FF D9 与长度上限 kAlbumCropMaxBytes）。
+bool validate_album_jpeg_bytes(const std::vector<std::uint8_t>& bytes) noexcept;
+
+// 将单格 BGR 图像编码为标准 Baseline JPEG（无外部库依赖，供单格原图纠错使用）。
+std::vector<std::uint8_t> encode_bgr_to_baseline_jpeg(const ImageView& bgr, int quality = 68);
+
+// 标准 RFC 4648 Base64 编码（无换行）。
+std::string base64_encode_bytes(const std::uint8_t* data, std::size_t len);
+
+// 从帧中严格按单格范围裁剪并编码校验为 AlbumReviewCrop（严禁截整屏或触碰右下角 UID 区）。
+std::optional<AlbumReviewCrop> build_album_review_crop(const ImageView& frame_bgr,
+                                                       const Rect& text_box,
+                                                       const CoordMapper& mapper,
+                                                       std::string_view tab,
+                                                       std::string_view raw_text,
+                                                       std::string_view suggested_name,
+                                                       bool guessed,
+                                                       bool low_confidence,
+                                                       bool has_max_badge);
 
 // 执行万象收藏全图鉴同步（支持全六大类、左侧可滚动子分类栏、黑白解锁判别、断点续扫与奖励弹窗清理）
 AlbumSyncResult run_album_sync(TaskContext& ctx,

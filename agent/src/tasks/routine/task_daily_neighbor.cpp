@@ -1,9 +1,14 @@
 #include "petit/task_daily_neighbor.hpp"
+#include "petit/neighbor_ext.hpp"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -699,16 +704,72 @@ struct PlannedNeighborVisit {
     std::string name;
     bool need_chat = false;
     bool need_gift = false;
+    bool need_request = false;
+    bool need_ability = false;
+    bool need_companion = false;
+    bool map_chat_done = false;
+    bool map_gift_done = false;
 };
+
+bool is_ability_enabled_for_neighbor(std::string_view neighbor_name, const NeighborExtConfig& cfg) noexcept {
+    if (!cfg.use_special_ability) return false;
+    switch (lookup_neighbor_ability(neighbor_name)) {
+        case NeighborAbilityKind::DollExchange:
+            return cfg.ability_doll_exchange;
+        case NeighborAbilityKind::HatBlindBox:
+            return cfg.ability_hat_blindbox;
+        case NeighborAbilityKind::LuckyStone:
+            return cfg.ability_lucky_stone;
+        case NeighborAbilityKind::TrafficQuiz:
+            return cfg.ability_traffic_quiz;
+        case NeighborAbilityKind::None:
+        default:
+            return false;
+    }
+}
+
+bool is_companion_eligible_for_neighbor(std::string_view neighbor_name,
+                                        const NeighborExtConfig& cfg,
+                                        bool companion_already_invited) {
+    if (!cfg.invite_companion || companion_already_invited) return false;
+    if (cfg.companion_target.empty()) return true;
+    const std::string canonical = canonicalize_neighbor_name(neighbor_name);
+    const std::string target_canonical = canonicalize_neighbor_name(cfg.companion_target);
+    if (!target_canonical.empty() && canonical == target_canonical) return true;
+    const std::string target_by_id = neighbor_id_to_name(cfg.companion_target);
+    return !target_by_id.empty() && canonical == target_by_id;
+}
+
+NeighborDailyReportRow& ensure_report_row(std::map<std::string, NeighborDailyReportRow>& report_rows,
+                                          std::string_view canonical_name) {
+    const std::string name_str(canonical_name);
+    std::string id = neighbor_name_to_id(name_str);
+    if (id.empty()) id = name_str;
+    auto it = report_rows.find(id);
+    if (it == report_rows.end()) {
+        NeighborDailyReportRow row{};
+        row.neighbor_id = id;
+        row.neighbor_name = name_str;
+        if (!neighbor_supports_any_ability(name_str)) {
+            row.special.status = NeighborTaskStatus::Unavailable;
+            row.special.reason_code = "no_ability";
+        }
+        it = report_rows.emplace(id, std::move(row)).first;
+    }
+    return it->second;
+}
 
 // 打开大地图 -> 切换「友邻」页签 -> 扫描所有头像槽（含横向翻页），跳过已完成或未勾选友邻，
 // 找到下一位待互动友邻后点击「寻找」并干净退出地图回到主世界。
 std::optional<PlannedNeighborVisit> find_and_track_next_neighbor_on_map(
     TaskContext& ctx,
-    const DailyNeighborConfig& cfg,
+    const NeighborExtConfig& ext_cfg,
+    bool companion_already_invited,
     const std::set<std::string>& processed_names,
     std::set<std::string>& skipped_names,
+    std::map<std::string, NeighborDailyReportRow>& report_rows,
     DailyNeighborResult& res) {
+    const DailyNeighborConfig& cfg = ext_cfg.base;
     if (!nav::open_mobile_map(ctx)) {
         detail::emit_warn(ctx, "每日友邻：未能打开移动端大地图");
         return std::nullopt;
@@ -764,16 +825,36 @@ std::optional<PlannedNeighborVisit> find_and_track_next_neighbor_on_map(
             }
 
             const auto rule = resolve_neighbor_rule(st.name, cfg);
-            if (!rule.has_value() || (!rule->chat && !rule->gift)) {
+            const bool selected_in_plan = rule.has_value();
+            const bool want_chat = selected_in_plan && rule->chat;
+            const bool want_gift = selected_in_plan && rule->gift;
+            const bool need_request = selected_in_plan && ext_cfg.accept_requests;
+            const bool need_ability = selected_in_plan && is_ability_enabled_for_neighbor(st.name, ext_cfg);
+            const bool need_companion =
+                selected_in_plan && is_companion_eligible_for_neighbor(st.name, ext_cfg, companion_already_invited);
+
+            if (!want_chat && !want_gift && !need_request && !need_ability && !need_companion) {
                 if (skipped_names.insert(st.name).second) {
                     ++res.neighbors_skipped;
                 }
                 continue;
             }
 
-            const bool need_chat = rule->chat && !st.chat_done;
-            const bool need_gift = rule->gift && !st.gift_done;
-            if (!need_chat && !need_gift) {
+            const bool need_chat = want_chat && !st.chat_done;
+            const bool need_gift = want_gift && !st.gift_done;
+
+            // 先把地图已确认的黄钩完成态同步进日报行，避免全跳过时遗漏已完成项。
+            auto& row = ensure_report_row(report_rows, st.name);
+            if (st.chat_done && row.chat.status == NeighborTaskStatus::Pending) {
+                row.chat.status = NeighborTaskStatus::Done;
+                row.chat.reason_code = "already_done";
+            }
+            if (st.gift_done && row.gift.status == NeighborTaskStatus::Pending) {
+                row.gift.status = NeighborTaskStatus::Done;
+                row.gift.reason_code = "already_done";
+            }
+
+            if (!need_chat && !need_gift && !need_request && !need_ability && !need_companion) {
                 if (skipped_names.insert(st.name).second) {
                     ++res.neighbors_skipped;
                     detail::emit_info(ctx, "每日友邻：友邻「" + st.name + "」今日已互动（黄钩已完成），跳过");
@@ -785,10 +866,22 @@ std::optional<PlannedNeighborVisit> find_and_track_next_neighbor_on_map(
                 (void)ctx.touch->click(st.track_btn_pt.x, st.track_btn_pt.y);
                 sleep_interruptible(ctx, 0.45);
             }
-            detail::emit_info(ctx, "每日友邻：已锁定「" + st.name + "」（需闲聊=" +
-                                       (need_chat ? "是" : "否") + "，需送礼=" +
-                                       (need_gift ? "是" : "否") + "），开始追踪寻路");
-            return PlannedNeighborVisit{st.name, need_chat, need_gift};
+            detail::emit_info(ctx, "每日友邻：已锁定「" + st.name + "」（闲聊=" +
+                                       (need_chat ? "是" : "否") + "，送礼=" +
+                                       (need_gift ? "是" : "否") + "，委托=" +
+                                       (need_request ? "是" : "否") + "，能力=" +
+                                       (need_ability ? "是" : "否") + "，同行=" +
+                                       (need_companion ? "是" : "否") + "），开始追踪寻路");
+            return PlannedNeighborVisit{
+                st.name,
+                need_chat,
+                need_gift,
+                need_request,
+                need_ability,
+                need_companion,
+                st.chat_done,
+                st.gift_done,
+            };
         }
 
         const Point s_from = detail::map_pt_720(*ctx.mapper, 920.0, kMapPortraitY720);
@@ -809,17 +902,21 @@ std::optional<PlannedNeighborVisit> find_and_track_next_neighbor_on_map(
 enum class SubmenuMode {
     NeedChat,
     NeedGift,
+    NeedRequest,
+    NeedAbility,
+    NeedCompanion,
 };
 
 enum class SubmenuEnterStatus {
     Entered,
     AlreadyGiftedExited,
+    EntryAbsentExited,
+    PaymentBlockedExited,
     Failed,
 };
 
 // 点击友邻对话并严格按「一级菜单=找你有点事 / 其余选项=随机对话」推进至二级菜单；
-// 若目标为送礼（SubmenuMode::NeedGift）且进入二级菜单后未出现任何送礼入口，说明今日已送过礼，
-// 立即点击退出选项干净结束对话并返回 AlreadyGiftedExited（不判失败）。
+// 若目标子任务进入二级菜单后未出现对应入口，立即点击退出选项干净结束对话。
 SubmenuEnterStatus enter_neighbor_submenu(TaskContext& ctx,
                                           std::string_view target_name,
                                           SubmenuMode mode,
@@ -835,6 +932,7 @@ SubmenuEnterStatus enter_neighbor_submenu(TaskContext& ctx,
                                      ? ctx.mapper->roi("modal_title")
                                      : detail::map_720(*ctx.mapper, 280.0, 120.0, 720.0, 180.0);
     const Point advance_pt = detail::map_pt_720(*ctx.mapper, 640.0, 540.0);
+    const NeighborAbilityKind ability_kind = lookup_neighbor_ability(target_name);
 
     std::set<std::string> avoided_keys;
     int talk_reentries = 0;
@@ -909,86 +1007,156 @@ SubmenuEnterStatus enter_neighbor_submenu(TaskContext& ctx,
         if (!pills.empty()) {
             auto hits = routine::collect_dialogue_choices(ctx, fv, choice_roi, pills, target_name);
 
-            auto analyze_hits = [&](const std::vector<OcrHit>& cur_hits,
-                                    bool& out_has_chat,
-                                    bool& out_has_gift,
-                                    std::optional<OcrHit>& out_sub,
-                                    std::optional<OcrHit>& out_exit,
-                                    std::vector<OcrHit>& out_normals) {
-                out_has_chat = false;
-                out_has_gift = false;
-                out_sub.reset();
-                out_exit.reset();
-                out_normals.clear();
+            struct SubmenuScanFlags {
+                bool has_chat = false;
+                bool has_gift = false;
+                bool has_request = false;
+                bool has_ability = false;
+                bool has_companion = false;
+                bool has_companion_active = false;
+                bool has_payment_risk = false;
+                std::optional<OcrHit> sub;
+                std::optional<OcrHit> exit;
+                std::vector<OcrHit> normals;
+            };
+
+            auto analyze_hits = [&](const std::vector<OcrHit>& cur_hits, SubmenuScanFlags& fl) {
+                fl = SubmenuScanFlags{};
                 for (const auto& h : cur_hits) {
+                    if (is_neighbor_payment_risk_text(h.text)) {
+                        fl.has_payment_risk = true;
+                        continue;
+                    }
                     if (is_gift_entry_choice(h.text)) {
-                        out_has_gift = true;
+                        fl.has_gift = true;
+                        continue;
+                    }
+                    if (is_neighbor_request_entry(h.text)) {
+                        fl.has_request = true;
+                        continue;
+                    }
+                    if (ability_kind != NeighborAbilityKind::None &&
+                        is_neighbor_ability_entry(h.text, ability_kind)) {
+                        fl.has_ability = true;
+                        continue;
+                    }
+                    if (is_neighbor_companion_already_active(h.text)) {
+                        fl.has_companion_active = true;
+                        continue;
+                    }
+                    if (is_neighbor_companion_entry(h.text)) {
+                        fl.has_companion = true;
                         continue;
                     }
                     const auto kind = routine::classify_npc_choice(h.text, target_name);
                     if (kind == routine::ChatPillKind::ChatEntry) {
-                        out_has_chat = true;
-                    } else if (kind == routine::ChatPillKind::Submenu && !out_sub.has_value()) {
-                        out_sub = h;
-                    } else if (kind == routine::ChatPillKind::Exit && !out_exit.has_value()) {
-                        out_exit = h;
+                        fl.has_chat = true;
+                    } else if (kind == routine::ChatPillKind::Submenu && !fl.sub.has_value()) {
+                        fl.sub = h;
+                    } else if (kind == routine::ChatPillKind::Exit && !fl.exit.has_value()) {
+                        fl.exit = h;
                     } else if (kind == routine::ChatPillKind::NormalReply) {
-                        out_normals.push_back(h);
+                        fl.normals.push_back(h);
                     }
                 }
             };
 
-            bool has_chat = false;
-            bool has_gift = false;
-            std::optional<OcrHit> submenu_hit;
-            std::optional<OcrHit> exit_hit;
-            std::vector<OcrHit> normal_hits;
-            analyze_hits(hits, has_chat, has_gift, submenu_hit, exit_hit, normal_hits);
+            SubmenuScanFlags fl{};
+            analyze_hits(hits, fl);
+
+            if (fl.has_payment_risk && !fl.sub.has_value() && !fl.has_chat && !fl.has_gift &&
+                !fl.has_request && !fl.has_ability && !fl.has_companion) {
+                detail::emit_warn(ctx, "每日友邻：对话选项出现付费/星钻提示，已安全退出");
+                cleanup_dialogue_exit(fl.exit.has_value() ? std::optional<Rect>(fl.exit->box) : std::nullopt);
+                return SubmenuEnterStatus::PaymentBlockedExited;
+            }
+
+            // 规则 0：部分友邻的委托/能力/同行入口可能直接挂在一级菜单中，若目标入口已出现则立即返回。
+            const bool target_entry_ready = [&]() {
+                switch (mode) {
+                    case SubmenuMode::NeedRequest:
+                        return fl.has_request;
+                    case SubmenuMode::NeedAbility:
+                        return fl.has_ability;
+                    case SubmenuMode::NeedCompanion:
+                        return fl.has_companion || fl.has_companion_active;
+                    case SubmenuMode::NeedChat:
+                        return fl.has_chat;
+                    case SubmenuMode::NeedGift:
+                        return fl.has_gift;
+                }
+                return false;
+            }();
+            if (target_entry_ready &&
+                (mode == SubmenuMode::NeedRequest || mode == SubmenuMode::NeedAbility ||
+                 mode == SubmenuMode::NeedCompanion)) {
+                out_submenu_hits = std::move(hits);
+                return SubmenuEnterStatus::Entered;
+            }
 
             // 规则 1：一级菜单必然含「找你有点事 / 我有事找你」，优先点入二级菜单。
-            if (submenu_hit.has_value()) {
+            if (fl.sub.has_value()) {
                 clicked_level1_submenu = true;
-                (void)ctx.touch->click(submenu_hit->box.center().x, submenu_hit->box.center().y);
+                (void)ctx.touch->click(fl.sub->box.center().x, fl.sub->box.center().y);
                 sleep_interruptible(ctx, 1.05);
                 continue;
             }
 
-            // 规则 2：已进入二级菜单（含「找你聊天 / 闲聊一下」或送礼入口，或点过一级菜单后出现二级退出项）。
-            const bool in_level2_menu = has_chat || has_gift || (clicked_level1_submenu && exit_hit.has_value());
+            // 规则 2：已进入二级菜单（含聊天/送礼/扩展入口，或点过一级菜单后出现二级退出项）。
+            const bool in_level2_menu = fl.has_chat || fl.has_gift || fl.has_request || fl.has_ability ||
+                                        fl.has_companion || fl.has_companion_active ||
+                                        (clicked_level1_submenu && fl.exit.has_value());
             if (in_level2_menu) {
-                if (mode == SubmenuMode::NeedGift && !has_gift) {
-                    // 二次防抖复核（避免动画未完全展开漏扫送礼胶囊）。
+                if (!target_entry_ready) {
+                    // 二次防抖复核（避免动画未完全展开漏扫入口胶囊）。
                     sleep_interruptible(ctx, 0.40);
                     if (auto re = ctx.frames->capture(); re.ok() && !re.value.empty()) {
                         const auto re_pills = DialogueDetector::find_choice_pills(re.value.view(), *ctx.mapper);
                         if (!re_pills.empty()) {
                             hits = routine::collect_dialogue_choices(
                                 ctx, re.value.view(), choice_roi, re_pills, target_name);
-                            analyze_hits(hits, has_chat, has_gift, submenu_hit, exit_hit, normal_hits);
+                            analyze_hits(hits, fl);
                         }
                     }
-                    if (!has_gift && !submenu_hit.has_value()) {
-                        detail::emit_info(ctx, "每日友邻：「" + std::string(target_name) +
-                                                   "」二级菜单未见送礼入口（今日已送礼），自动退出对话");
-                        cleanup_dialogue_exit(exit_hit.has_value() ? std::optional<Rect>(exit_hit->box) : std::nullopt);
-                        return SubmenuEnterStatus::AlreadyGiftedExited;
+                    const bool re_ready =
+                        (mode == SubmenuMode::NeedGift && fl.has_gift) ||
+                        (mode == SubmenuMode::NeedChat && fl.has_chat) ||
+                        (mode == SubmenuMode::NeedRequest && fl.has_request) ||
+                        (mode == SubmenuMode::NeedAbility && fl.has_ability) ||
+                        (mode == SubmenuMode::NeedCompanion && (fl.has_companion || fl.has_companion_active));
+                    if (!re_ready && !fl.sub.has_value()) {
+                        if (mode == SubmenuMode::NeedGift) {
+                            detail::emit_info(ctx, "每日友邻：「" + std::string(target_name) +
+                                                       "」二级菜单未见送礼入口（今日已送礼），自动退出对话");
+                            cleanup_dialogue_exit(fl.exit.has_value() ? std::optional<Rect>(fl.exit->box)
+                                                                      : std::nullopt);
+                            return SubmenuEnterStatus::AlreadyGiftedExited;
+                        }
+                        if (mode != SubmenuMode::NeedChat) {
+                            cleanup_dialogue_exit(fl.exit.has_value() ? std::optional<Rect>(fl.exit->box)
+                                                                      : std::nullopt);
+                            return SubmenuEnterStatus::EntryAbsentExited;
+                        }
                     }
                 }
-                if (has_chat || has_gift) {
+                if (fl.has_chat || fl.has_gift || fl.has_request || fl.has_ability ||
+                    fl.has_companion || fl.has_companion_active) {
                     out_submenu_hits = std::move(hits);
                     return SubmenuEnterStatus::Entered;
                 }
             }
 
             // 规则 3：未见一级菜单「找你有点事」且未进二级菜单 -> 判定为友邻随机对话分支，安全推进完毕后再对话进菜单。
-            if (auto reply = routine::choose_best_normal_reply(normal_hits, avoided_keys); reply.has_value()) {
-                avoided_keys.insert(routine::normalize_reply_key(reply->text));
-                (void)ctx.touch->click(reply->box.center().x, reply->box.center().y);
-                sleep_interruptible(ctx, 0.90);
-                continue;
+            if (auto reply = routine::choose_best_normal_reply(fl.normals, avoided_keys); reply.has_value()) {
+                if (!is_neighbor_payment_risk_text(reply->text)) {
+                    avoided_keys.insert(routine::normalize_reply_key(reply->text));
+                    (void)ctx.touch->click(reply->box.center().x, reply->box.center().y);
+                    sleep_interruptible(ctx, 0.90);
+                    continue;
+                }
             }
-            if (exit_hit.has_value() && !clicked_level1_submenu) {
-                (void)ctx.touch->click(exit_hit->box.center().x, exit_hit->box.center().y);
+            if (fl.exit.has_value() && !clicked_level1_submenu) {
+                (void)ctx.touch->click(fl.exit->box.center().x, fl.exit->box.center().y);
                 sleep_interruptible(ctx, 0.85);
                 continue;
             }
@@ -2967,21 +3135,1148 @@ bool is_gift_screen_open(TaskContext& ctx, const ImageView& frame_bgr) {
     return detail::find_ocr_roi(ctx, frame_bgr, title_roi, {"赠礼", "喜好清单"}).has_value();
 }
 
-DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConfig& cfg) {
-    DailyNeighborResult res;
+// ============================================================================
+// Wave 3 友邻扩展（委托 / 能力 / 同行 / 安全禁词护栏 / 结构化日报事件）
+// ============================================================================
+
+namespace {
+
+bool parse_bool_field(const JsonValue& obj, std::string_view key, bool fallback) {
+    const auto* v = obj.find(key);
+    if (v == nullptr) return fallback;
+    if (v->is_bool()) return v->as_bool(fallback);
+    if (v->is_number()) return v->as_int(fallback ? 1 : 0) != 0;
+    if (v->is_string()) {
+        const std::string low = common::to_lower_ascii(common::trim_ascii(v->as_string()));
+        if (low == "true" || low == "1" || low == "on" || low == "yes") return true;
+        if (low == "false" || low == "0" || low == "off" || low == "no") return false;
+    }
+    return fallback;
+}
+
+JsonValue serialize_task_outcome(const NeighborTaskOutcome& out) {
+    JsonValue o = JsonValue::object();
+    o.set("status", std::string(neighbor_task_status_to_wire(out.status)));
+    if (!out.reason_code.empty()) o.set("reason_code", out.reason_code);
+    if (!out.detail.empty()) o.set("detail", out.detail);
+    if (!out.item_name.empty()) o.set("item_name", out.item_name);
+    if (out.stone_count.has_value()) o.set("stone_count", *out.stone_count);
+    return o;
+}
+
+} // namespace
+
+std::string neighbor_name_to_id(std::string_view name) {
+    const std::string c = canonicalize_neighbor_name(name);
+    if (c == "云果") return "yunguo";
+    if (c == "伊佐奇") return "isaki";
+    if (c == "蛮蛮") return "manna";
+    if (c == "绵朵莉") return "medowlyn";
+    if (c == "幻雪") return "huanxue";
+    if (c == "热贝尔") return "rebella";
+    if (c == "多杰朗") return "dorjelang";
+    if (c == "萨飞里") return "msafiri";
+    if (c == "纳蕾娜") return "naleina";
+    if (c == "哈佩诺") return "harpeno";
+    if (c == "缇卡") return "tika";
+    if (c == "鹤玉") return "heyu";
+    return {};
+}
+
+std::string neighbor_id_to_name(std::string_view id) {
+    const std::string low = common::to_lower_ascii(common::trim_ascii(id));
+    if (low == "yunguo") return "云果";
+    if (low == "isaki" || low == "izuoqi" || low == "yizuoqi") return "伊佐奇";
+    if (low == "manna" || low == "manman") return "蛮蛮";
+    if (low == "medowlyn" || low == "mianduoli") return "绵朵莉";
+    if (low == "huanxue") return "幻雪";
+    if (low == "rebella" || low == "rebeier") return "热贝尔";
+    if (low == "dorjelang" || low == "duojielang") return "多杰朗";
+    if (low == "msafiri" || low == "safeili") return "萨飞里";
+    if (low == "naleina") return "纳蕾娜";
+    if (low == "harpeno" || low == "hapeinuo") return "哈佩诺";
+    if (low == "tika") return "缇卡";
+    if (low == "heyu") return "鹤玉";
+    return {};
+}
+
+NeighborAbilityKind lookup_neighbor_ability(std::string_view neighbor_name) noexcept {
+    const std::string c = canonicalize_neighbor_name(neighbor_name);
+    if (c == "绵朵莉") return NeighborAbilityKind::DollExchange;
+    if (c == "多杰朗") return NeighborAbilityKind::HatBlindBox;
+    if (c == "热贝尔") return NeighborAbilityKind::LuckyStone;
+    if (c == "哈佩诺") return NeighborAbilityKind::TrafficQuiz;
+    return NeighborAbilityKind::None;
+}
+
+bool neighbor_has_automated_ability(std::string_view neighbor_name) noexcept {
+    return lookup_neighbor_ability(neighbor_name) != NeighborAbilityKind::None;
+}
+
+bool neighbor_supports_any_ability(std::string_view neighbor_name) noexcept {
+    const std::string c = canonicalize_neighbor_name(neighbor_name);
+    // 对齐 PC NeighborReport.tsx：`hasAbility = name !== '云果' && name !== '鹤玉'`。
+    return !c.empty() && c != "云果" && c != "鹤玉";
+}
+
+std::string_view neighbor_ability_to_wire(NeighborAbilityKind kind) noexcept {
+    switch (kind) {
+        case NeighborAbilityKind::DollExchange:
+            return "doll_exchange";
+        case NeighborAbilityKind::HatBlindBox:
+            return "hat_blindbox";
+        case NeighborAbilityKind::LuckyStone:
+            return "lucky_stone";
+        case NeighborAbilityKind::TrafficQuiz:
+            return "traffic_quiz";
+        case NeighborAbilityKind::None:
+        default:
+            return "none";
+    }
+}
+
+std::string_view neighbor_task_status_to_wire(NeighborTaskStatus status) noexcept {
+    switch (status) {
+        case NeighborTaskStatus::Done:
+            return "done";
+        case NeighborTaskStatus::Failed:
+            return "failed";
+        case NeighborTaskStatus::NeedsVerify:
+            return "verify";
+        case NeighborTaskStatus::LimitReached:
+            return "limit";
+        case NeighborTaskStatus::Skipped:
+            return "skipped";
+        case NeighborTaskStatus::Accepted:
+            return "accepted";
+        case NeighborTaskStatus::NotRefreshed:
+            return "no_refresh";
+        case NeighborTaskStatus::Unavailable:
+            return "unavailable";
+        case NeighborTaskStatus::Pending:
+        default:
+            return "pending";
+    }
+}
+
+std::string current_neighbor_game_day_key() {
+    // 遵循游戏 06:00 日切边界（本地时间回退 6 小时取 YYYY-MM-DD）。
+    const auto now = std::chrono::system_clock::now() - std::chrono::hours(6);
+    const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+    std::tm tm_buf{};
+#ifdef _WIN32
+    localtime_s(&tm_buf, &tt);
+#else
+    localtime_r(&tt, &tm_buf);
+#endif
+    char buf[16]{};
+    const int n = std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d",
+                                tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday);
+    return (n > 0 && n < static_cast<int>(sizeof(buf))) ? std::string(buf) : std::string("1970-01-01");
+}
+
+NeighborExtConfig NeighborExtConfig::from_json(std::string_view json) {
+    NeighborExtConfig cfg{};
+    cfg.base = DailyNeighborConfig::from_json(json);
+    const auto parsed = parse_json(json);
+    if (!parsed.ok() || !parsed.value.is_object()) return cfg;
+    const auto& obj = parsed.value;
+
+    cfg.accept_requests = parse_bool_field(obj, "accept_requests",
+                                           parse_bool_field(obj, "visit_accept_requests", false));
+    cfg.use_special_ability = parse_bool_field(obj, "use_special_ability",
+                                               parse_bool_field(obj, "visit_special", false));
+    cfg.invite_companion = parse_bool_field(obj, "invite_companion",
+                                            parse_bool_field(obj, "visit_invite", false));
+
+    cfg.ability_doll_exchange = parse_bool_field(obj, "ability_doll_exchange", true);
+    cfg.ability_hat_blindbox = parse_bool_field(obj, "ability_hat_blindbox", true);
+    cfg.ability_lucky_stone = parse_bool_field(obj, "ability_lucky_stone", true);
+    cfg.ability_traffic_quiz = parse_bool_field(obj, "ability_traffic_quiz", true);
+    if (const auto* v = obj.find("rebeier_max_stones"); v != nullptr && v->is_number()) {
+        cfg.rebeier_max_stones = std::clamp(v->as_int(kRebeierMaxDailyStones), 1, kRebeierMaxDailyStones);
+    }
+    if (const auto* v = obj.find("companion_target"); v != nullptr && v->is_string()) {
+        cfg.companion_target = trim_name_ws(v->as_string());
+    }
+    cfg.emit_daily_report = parse_bool_field(obj, "emit_daily_report", true);
+    if (const auto* v = obj.find("day_key_override"); v != nullptr && v->is_string()) {
+        cfg.day_key_override = common::trim_ascii(v->as_string());
+    }
+    return cfg;
+}
+
+bool is_neighbor_payment_risk_text(std::string_view text) noexcept {
+    const std::string compact = detail::compact_ascii_ws(text);
+    if (compact.empty()) return false;
+    static constexpr std::array<std::string_view, 28> kPayRisk = {
+        "星钻", "钻石", "充值", "付费", "氪金", "首充", "购买星钻", "消耗星钻",
+        "花费星钻", "商城", "礼包", "月卡", "季卡", "通行证", "特惠礼", "直购",
+        "支付", "微信支付", "支付宝", "花钱", "点数", "代金券", "续费", "开通",
+        "¥", "￥", "$", "USD",
+    };
+    if (common::contains_any(compact, kPayRisk)) return true;
+    // 检测带数字价格的「XX元」付费标注（避免误伤「元气」「元素」等正常对话词）。
+    const std::size_t yuan_pos = compact.find("元");
+    if (yuan_pos != std::string::npos && yuan_pos > 0) {
+        const unsigned char prev = static_cast<unsigned char>(compact[yuan_pos - 1]);
+        if (prev >= '0' && prev <= '9') return true;
+    }
+    return false;
+}
+
+bool are_neighbor_texts_payment_safe(const std::vector<std::string>& texts) noexcept {
+    for (const auto& t : texts) {
+        if (is_neighbor_payment_risk_text(t)) return false;
+    }
+    return true;
+}
+
+bool are_neighbor_ocr_hits_payment_safe(const std::vector<OcrHit>& hits) noexcept {
+    for (const auto& h : hits) {
+        if (is_neighbor_payment_risk_text(h.text)) return false;
+    }
+    return true;
+}
+
+bool is_neighbor_request_entry(std::string_view text) noexcept {
+    const std::string compact = detail::compact_ascii_ws(text);
+    if (compact.empty() || is_neighbor_payment_risk_text(compact)) return false;
+    static constexpr std::array<std::string_view, 4> kExclude = {
+        "取消", "放弃", "不帮", "没空",
+    };
+    if (common::contains_any(compact, kExclude)) return false;
+    static constexpr std::array<std::string_view, 8> kNeedles = {
+        "友邻委托", "今日委托", "接取委托", "委托", "有什么需要帮忙", "需要帮忙", "有什么事需要", "帮忙",
+    };
+    return common::contains_any(compact, kNeedles);
+}
+
+bool is_neighbor_request_accept_choice(std::string_view text) noexcept {
+    const std::string compact = detail::compact_ascii_ws(text);
+    if (compact.empty() || is_neighbor_payment_risk_text(compact)) return false;
+    static constexpr std::array<std::string_view, 6> kExclude = {
+        "拒绝", "取消", "没空", "算了", "下次", "放弃",
+    };
+    if (common::contains_any(compact, kExclude)) return false;
+    static constexpr std::array<std::string_view, 10> kAccept = {
+        "接受委托", "接下委托", "接受", "交给我", "没问题", "我来帮", "好的", "答应", "收下委托", "帮这个忙",
+    };
+    return common::contains_any(compact, kAccept);
+}
+
+bool is_neighbor_request_unavailable_text(std::string_view text) noexcept {
+    const std::string compact = detail::compact_ascii_ws(text);
+    if (compact.empty()) return false;
+    static constexpr std::array<std::string_view, 9> kUnavail = {
+        "没有委托", "暂无委托", "未刷新", "已经接了", "已接取", "今天已经", "明天再", "完成了", "没什么需要帮",
+    };
+    return common::contains_any(compact, kUnavail);
+}
+
+RequestDialogStep decide_neighbor_request_step(const std::vector<OcrHit>& choice_hits,
+                                               const std::vector<OcrHit>& body_hits,
+                                               std::optional<OcrHit>& out_click) {
+    out_click.reset();
+    if (!are_neighbor_ocr_hits_payment_safe(choice_hits) || !are_neighbor_ocr_hits_payment_safe(body_hits)) {
+        return RequestDialogStep::PaymentBlocked;
+    }
+    for (const auto& h : body_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("已经接") != std::string::npos || c.find("已接取") != std::string::npos ||
+            c.find("正在进行") != std::string::npos) {
+            return RequestDialogStep::AlreadyAccepted;
+        }
+        if (is_neighbor_request_unavailable_text(c)) {
+            return RequestDialogStep::NotRefreshed;
+        }
+    }
+    for (const auto& h : choice_hits) {
+        if (is_neighbor_request_accept_choice(h.text)) {
+            out_click = h;
+            return RequestDialogStep::Accept;
+        }
+    }
+    for (const auto& h : choice_hits) {
+        if (routine::classify_npc_choice(h.text, {}) == routine::ChatPillKind::Exit) {
+            out_click = h;
+            return RequestDialogStep::Exit;
+        }
+    }
+    return RequestDialogStep::Advance;
+}
+
+bool is_neighbor_ability_entry(std::string_view text, NeighborAbilityKind kind) noexcept {
+    const std::string compact = detail::compact_ascii_ws(text);
+    if (compact.empty() || is_neighbor_payment_risk_text(compact)) return false;
+    switch (kind) {
+        case NeighborAbilityKind::DollExchange: {
+            static constexpr std::array<std::string_view, 6> kDoll = {
+                "玩偶兑换", "兑换玩偶", "交换玩偶", "手工玩偶", "毛绒玩偶", "玩偶",
+            };
+            return common::contains_any(compact, kDoll);
+        }
+        case NeighborAbilityKind::HatBlindBox: {
+            static constexpr std::array<std::string_view, 6> kHat = {
+                "帽子盲盒", "盲盒", "抽帽子", "制帽", "牧流云", "帽子",
+            };
+            return common::contains_any(compact, kHat);
+        }
+        case NeighborAbilityKind::LuckyStone: {
+            static constexpr std::array<std::string_view, 7> kStone = {
+                "好运猜猜石", "猜猜石", "开石", "敲石头", "砸石头", "碰碰运气", "开个石头",
+            };
+            return common::contains_any(compact, kStone);
+        }
+        case NeighborAbilityKind::TrafficQuiz: {
+            static constexpr std::array<std::string_view, 7> kQuiz = {
+                "交通问答", "交通安全", "安全知识", "交通", "问答", "小测验", "答题",
+            };
+            return common::contains_any(compact, kQuiz);
+        }
+        case NeighborAbilityKind::None:
+        default:
+            return false;
+    }
+}
+
+DollExchangeStep decide_doll_exchange_step(const std::vector<OcrHit>& ocr_hits,
+                                           std::optional<OcrHit>& out_click) {
+    out_click.reset();
+    if (!are_neighbor_ocr_hits_payment_safe(ocr_hits)) {
+        return DollExchangeStep::PaymentBlocked;
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("今日已兑换") != std::string::npos || c.find("已达上限") != std::string::npos ||
+            c.find("次数已用完") != std::string::npos || c.find("明天再来") != std::string::npos) {
+            return DollExchangeStep::LimitReached;
+        }
+        if (c.find("材料不足") != std::string::npos || c.find("数量不足") != std::string::npos ||
+            c.find("不足以兑换") != std::string::npos) {
+            return DollExchangeStep::MaterialInsufficient;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("获得") != std::string::npos || c.find("点击空白") != std::string::npos ||
+            c.find("领取") != std::string::npos) {
+            out_click = h;
+            return DollExchangeStep::ClaimReward;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c == "确认兑换" || c == "确定兑换" || c == "确定" || c == "确认") {
+            out_click = h;
+            return DollExchangeStep::Confirm;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("兑换") != std::string::npos && c.find("不可") == std::string::npos) {
+            out_click = h;
+            return DollExchangeStep::Exchange;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        if (routine::classify_npc_choice(h.text, {}) == routine::ChatPillKind::Exit) {
+            out_click = h;
+            return DollExchangeStep::Exit;
+        }
+    }
+    return DollExchangeStep::Advance;
+}
+
+BlindBoxStep decide_hat_blindbox_step(const std::vector<OcrHit>& ocr_hits,
+                                      std::optional<OcrHit>& out_click) {
+    out_click.reset();
+    if (!are_neighbor_ocr_hits_payment_safe(ocr_hits)) {
+        return BlindBoxStep::PaymentBlocked;
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("今日次数已用完") != std::string::npos || c.find("已达上限") != std::string::npos ||
+            c.find("今日已领取") != std::string::npos || c.find("明天再来") != std::string::npos ||
+            c.find("已抽完") != std::string::npos) {
+            return BlindBoxStep::LimitReached;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("获得") != std::string::npos || c.find("点击空白") != std::string::npos ||
+            c.find("收入囊中") != std::string::npos || c.find("收下") != std::string::npos) {
+            out_click = h;
+            return BlindBoxStep::ClaimReward;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c == "确定" || c == "确认" || c == "确认开启" || c == "好的") {
+            out_click = h;
+            return BlindBoxStep::Confirm;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("开启盲盒") != std::string::npos || c.find("打开盲盒") != std::string::npos ||
+            c.find("免费开启") != std::string::npos || c.find("抽一顶") != std::string::npos ||
+            c.find("试一试") != std::string::npos || c == "开启" || c == "打开") {
+            out_click = h;
+            return BlindBoxStep::OpenFree;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        if (routine::classify_npc_choice(h.text, {}) == routine::ChatPillKind::Exit) {
+            out_click = h;
+            return BlindBoxStep::Exit;
+        }
+    }
+    return BlindBoxStep::Advance;
+}
+
+LuckyStoneStep decide_lucky_stone_step(const std::vector<OcrHit>& ocr_hits,
+                                       int stones_opened,
+                                       int max_stones,
+                                       std::optional<OcrHit>& out_click) {
+    out_click.reset();
+    if (!are_neighbor_ocr_hits_payment_safe(ocr_hits)) {
+        return LuckyStoneStep::PaymentBlocked;
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("今日开石次数已用完") != std::string::npos || c.find("次数已用完") != std::string::npos ||
+            c.find("已达上限") != std::string::npos || c.find("明天再来") != std::string::npos ||
+            c.find("没有石头") != std::string::npos) {
+            return LuckyStoneStep::LimitReached;
+        }
+    }
+    if (stones_opened >= std::clamp(max_stones, 1, kRebeierMaxDailyStones)) {
+        return LuckyStoneStep::MaxStonesReached;
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("获得") != std::string::npos || c.find("点击空白") != std::string::npos ||
+            c.find("收下") != std::string::npos || c.find("领取") != std::string::npos) {
+            out_click = h;
+            return LuckyStoneStep::ClaimReward;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("再来一次") != std::string::npos || c.find("继续开石") != std::string::npos ||
+            c.find("再开一颗") != std::string::npos) {
+            out_click = h;
+            return LuckyStoneStep::ContinueNext;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        const std::string c = detail::compact_ascii_ws(h.text);
+        if (c.find("开石") != std::string::npos || c.find("敲开") != std::string::npos ||
+            c.find("猜猜石") != std::string::npos || c.find("选这颗") != std::string::npos ||
+            c == "确定" || c == "开始") {
+            out_click = h;
+            return LuckyStoneStep::CrackStone;
+        }
+    }
+    for (const auto& h : ocr_hits) {
+        if (routine::classify_npc_choice(h.text, {}) == routine::ChatPillKind::Exit) {
+            out_click = h;
+            return LuckyStoneStep::Exit;
+        }
+    }
+    return LuckyStoneStep::Advance;
+}
+
+TrafficQuizDecision choose_traffic_quiz_answer(std::string_view question_text,
+                                               const std::vector<std::string>& options) {
+    TrafficQuizDecision decision{};
+    if (options.empty()) return decision;
+
+    const std::string q = detail::compact_ascii_ws(question_text);
+    const bool asks_wrong = (q.find("错误") != std::string::npos || q.find("不正确") != std::string::npos ||
+                             q.find("不应该") != std::string::npos || q.find("禁止") != std::string::npos ||
+                             q.find("违反") != std::string::npos);
+
+    struct Rule {
+        std::string_view q_key;
+        std::string_view a_key;
+        const char* tag;
+    };
+    // 哈佩诺交通安全常识确定性题库规则（题目关键词 -> 正向答案关键词）。
+    static constexpr std::array<Rule, 14> kRules = {{
+        {"红灯", "停", "red_light_stop"},
+        {"绿灯", "行", "green_light_go"},
+        {"黄灯", "等", "yellow_light_wait"},
+        {"斑马线", "礼让", "crosswalk_yield"},
+        {"人行横道", "走", "crosswalk_walk"},
+        {"安全带", "系好", "seatbelt"},
+        {"头盔", "佩戴", "helmet"},
+        {"酒", "不开车", "no_dui"},
+        {"护栏", "不翻越", "no_climb_rail"},
+        {"靠哪", "右", "keep_right"},
+        {"盲区", "远离", "avoid_blindspot"},
+        {"转弯", "转向灯", "turn_signal"},
+        {"学校", "减速", "school_slow"},
+        {"鸣笛", "禁止", "no_honk"},
+    }};
+
+    static constexpr std::array<std::string_view, 16> kSafePositive = {
+        "停车等待", "停下来", "礼让行人", "减速慢行", "走斑马线", "人行横道", "系好安全带", "佩戴头盔",
+        "一停二看", "观察来车", "靠右行驶", "不闯红灯", "不开车", "开启转向灯", "保持安全距离", "遵守交通规则",
+    };
+    static constexpr std::array<std::string_view, 14> kUnsafeNegative = {
+        "加速冲过", "闯红灯", "翻越护栏", "酒后驾驶", "逆行", "超速", "边走边看手机", "随意变道",
+        "占应急车道", "不系安全带", "不戴头盔", "直接冲过去", "强行抢行", "无视信号灯",
+    };
+
+    int best_idx = -1;
+    int best_score = -100000;
+    std::string best_reason;
+
+    for (std::size_t i = 0; i < options.size(); ++i) {
+        const std::string opt = detail::compact_ascii_ws(options[i]);
+        if (opt.empty() || is_neighbor_payment_risk_text(opt)) continue;
+
+        int score = 0;
+        std::string reason;
+
+        for (const auto& rule : kRules) {
+            if (q.find(rule.q_key) != std::string::npos && opt.find(rule.a_key) != std::string::npos) {
+                score += asks_wrong ? -80 : 120;
+                reason = rule.tag;
+                break;
+            }
+        }
+        for (const auto pos_kw : kSafePositive) {
+            if (opt.find(pos_kw) != std::string::npos) {
+                score += asks_wrong ? -50 : 60;
+                if (reason.empty()) reason = "safe_rule";
+            }
+        }
+        for (const auto neg_kw : kUnsafeNegative) {
+            if (opt.find(neg_kw) != std::string::npos) {
+                score += asks_wrong ? 80 : -90;
+                if (reason.empty()) reason = asks_wrong ? "unsafe_pick_wrong" : "unsafe_penalty";
+            }
+        }
+
+        if (score > best_score) {
+            best_score = score;
+            best_idx = static_cast<int>(i);
+            best_reason = reason;
+        }
+    }
+
+    if (best_idx >= 0) {
+        decision.matched = (best_score > 0);
+        decision.choice_index = best_idx;
+        decision.reason = best_reason.empty() ? "safe_fallback" : best_reason;
+    }
+    return decision;
+}
+
+bool is_neighbor_companion_entry(std::string_view text) noexcept {
+    const std::string compact = detail::compact_ascii_ws(text);
+    if (compact.empty() || is_neighbor_payment_risk_text(compact)) return false;
+    if (is_neighbor_companion_already_active(compact)) return false;
+    static constexpr std::array<std::string_view, 7> kCompanion = {
+        "邀你同行", "邀请同行", "一起散步", "一起玩", "跟我走", "一起逛逛", "同行",
+    };
+    return common::contains_any(compact, kCompanion);
+}
+
+bool is_neighbor_companion_already_active(std::string_view text) noexcept {
+    const std::string compact = detail::compact_ascii_ws(text);
+    if (compact.empty()) return false;
+    static constexpr std::array<std::string_view, 6> kActive = {
+        "结束同行", "取消同行", "不再同行", "正在同行", "解散同行", "先分开吧",
+    };
+    return common::contains_any(compact, kActive);
+}
+
+NeighborTaskOutcome execute_neighbor_accept_request(TaskContext& ctx,
+                                                    std::string_view target_name,
+                                                    const std::vector<OcrHit>& submenu_hits) {
+    NeighborTaskOutcome out{};
+    if (!ctx.frames || !ctx.touch || !ctx.mapper) {
+        out.status = NeighborTaskStatus::Failed;
+        out.reason_code = "missing_deps";
+        return out;
+    }
+    if (!are_neighbor_ocr_hits_payment_safe(submenu_hits)) {
+        out.status = NeighborTaskStatus::Skipped;
+        out.reason_code = "payment_blocked";
+        out.detail = "检测到付费/星钻提示，已安全跳过接委托";
+        return out;
+    }
+
+    std::optional<OcrHit> req_entry;
+    for (const auto& h : submenu_hits) {
+        if (is_neighbor_request_entry(h.text)) {
+            req_entry = h;
+            break;
+        }
+    }
+    if (!req_entry.has_value()) {
+        out.status = NeighborTaskStatus::NotRefreshed;
+        out.reason_code = "not_refreshed";
+        out.detail = "菜单未见可接委托入口";
+        return out;
+    }
+
+    if (!ctx.touch->click(req_entry->box.center().x, req_entry->box.center().y)) {
+        out.status = NeighborTaskStatus::Failed;
+        out.reason_code = "touch_failed";
+        return out;
+    }
+    sleep_interruptible(ctx, 0.95);
+
+    const Rect choice_roi = ctx.mapper->has_roi("dialogue_choice")
+                                ? ctx.mapper->roi("dialogue_choice")
+                                : detail::map_720(*ctx.mapper, 680.0, 140.0, 580.0, 420.0);
+    const Rect body_roi = detail::map_720(*ctx.mapper, 180.0, 470.0, 920.0, 210.0);
+    const Rect modal_btns_roi = ctx.mapper->has_roi("modal_buttons")
+                                    ? ctx.mapper->roi("modal_buttons")
+                                    : detail::map_720(*ctx.mapper, 280.0, 380.0, 720.0, 220.0);
+    const Rect modal_title_roi = ctx.mapper->has_roi("modal_title")
+                                     ? ctx.mapper->roi("modal_title")
+                                     : detail::map_720(*ctx.mapper, 280.0, 120.0, 720.0, 180.0);
+    const Point advance_pt = detail::map_pt_720(*ctx.mapper, 640.0, 540.0);
+
+    bool clicked_accept = false;
+    for (int step = 0; step < 24 && !ctx.should_stop(); ++step) {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) break;
+        const ImageView fv = cap.value.view();
+
+        if (routine::has_reward_popup_overlay(ctx, fv)) {
+            (void)routine::dismiss_reward_popup(ctx, 2, false);
+            continue;
+        }
+        const auto pills = DialogueDetector::find_choice_pills(fv, *ctx.mapper);
+        const bool has_bubble = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+        const bool in_world = !has_bubble && detail::is_main_world_hud(ctx, fv);
+        if (in_world && pills.empty()) {
+            out.status = clicked_accept ? NeighborTaskStatus::Accepted : NeighborTaskStatus::NeedsVerify;
+            out.reason_code = clicked_accept ? "ok" : "verify_world_exit";
+            return out;
+        }
+
+        const auto body_hits = detail::ocr_roi(ctx, fv, body_roi);
+        const auto choice_hits =
+            pills.empty() ? std::vector<OcrHit>{} : routine::collect_dialogue_choices(ctx, fv, choice_roi, pills, target_name);
+        std::optional<OcrHit> click_hit;
+        const RequestDialogStep dstep = decide_neighbor_request_step(choice_hits, body_hits, click_hit);
+
+        if (dstep == RequestDialogStep::PaymentBlocked) {
+            (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name);
+            out.status = NeighborTaskStatus::Skipped;
+            out.reason_code = "payment_blocked";
+            out.detail = "检测到付费/星钻提示，已安全退出委托对话";
+            return out;
+        }
+        if (dstep == RequestDialogStep::AlreadyAccepted) {
+            (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name);
+            out.status = NeighborTaskStatus::Accepted;
+            out.reason_code = "already_accepted";
+            return out;
+        }
+        if (dstep == RequestDialogStep::NotRefreshed) {
+            (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name);
+            out.status = NeighborTaskStatus::NotRefreshed;
+            out.reason_code = "not_refreshed";
+            return out;
+        }
+        if (dstep == RequestDialogStep::Accept && click_hit.has_value()) {
+            clicked_accept = true;
+            (void)ctx.touch->click(click_hit->box.center().x, click_hit->box.center().y);
+            sleep_interruptible(ctx, 0.90);
+            continue;
+        }
+        if (dstep == RequestDialogStep::Exit && click_hit.has_value()) {
+            (void)ctx.touch->click(click_hit->box.center().x, click_hit->box.center().y);
+            sleep_interruptible(ctx, 0.75);
+            out.status = clicked_accept ? NeighborTaskStatus::Accepted : NeighborTaskStatus::NotRefreshed;
+            out.reason_code = clicked_accept ? "ok" : "exited_without_accept";
+            return out;
+        }
+        (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+        sleep_interruptible(ctx, 0.75);
+    }
+
+    (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name);
+    out.status = clicked_accept ? NeighborTaskStatus::Accepted : NeighborTaskStatus::Failed;
+    out.reason_code = clicked_accept ? "ok" : "timeout";
+    return out;
+}
+
+NeighborTaskOutcome execute_neighbor_special_ability(TaskContext& ctx,
+                                                     std::string_view target_name,
+                                                     const NeighborExtConfig& cfg,
+                                                     const std::vector<OcrHit>& submenu_hits) {
+    NeighborTaskOutcome out{};
+    if (!ctx.frames || !ctx.touch || !ctx.mapper) {
+        out.status = NeighborTaskStatus::Failed;
+        out.reason_code = "missing_deps";
+        return out;
+    }
+    const NeighborAbilityKind kind = lookup_neighbor_ability(target_name);
+    if (kind == NeighborAbilityKind::None) {
+        out.status = neighbor_supports_any_ability(target_name) ? NeighborTaskStatus::Skipped
+                                                                : NeighborTaskStatus::Unavailable;
+        out.reason_code = neighbor_supports_any_ability(target_name) ? "unsupported_ability" : "no_ability";
+        return out;
+    }
+    if (!are_neighbor_ocr_hits_payment_safe(submenu_hits)) {
+        out.status = NeighborTaskStatus::Skipped;
+        out.reason_code = "payment_blocked";
+        out.detail = "检测到付费/星钻提示，已安全跳过友邻能力";
+        return out;
+    }
+
+    std::optional<OcrHit> ability_entry;
+    for (const auto& h : submenu_hits) {
+        if (is_neighbor_ability_entry(h.text, kind)) {
+            ability_entry = h;
+            break;
+        }
+    }
+    if (!ability_entry.has_value()) {
+        out.status = NeighborTaskStatus::Skipped;
+        out.reason_code = "no_entry";
+        out.detail = "未发现该友邻能力对话入口";
+        return out;
+    }
+
+    if (!ctx.touch->click(ability_entry->box.center().x, ability_entry->box.center().y)) {
+        out.status = NeighborTaskStatus::Failed;
+        out.reason_code = "touch_failed";
+        return out;
+    }
+    sleep_interruptible(ctx, 1.00);
+
+    const Rect full_roi = detail::map_720(*ctx.mapper, 80.0, 80.0, 1120.0, 580.0);
+    const Rect choice_roi = ctx.mapper->has_roi("dialogue_choice")
+                                ? ctx.mapper->roi("dialogue_choice")
+                                : detail::map_720(*ctx.mapper, 680.0, 140.0, 580.0, 420.0);
+    const Rect body_roi = detail::map_720(*ctx.mapper, 180.0, 470.0, 920.0, 210.0);
+    const Rect modal_btns_roi = ctx.mapper->has_roi("modal_buttons")
+                                    ? ctx.mapper->roi("modal_buttons")
+                                    : detail::map_720(*ctx.mapper, 280.0, 380.0, 720.0, 220.0);
+    const Rect modal_title_roi = ctx.mapper->has_roi("modal_title")
+                                     ? ctx.mapper->roi("modal_title")
+                                     : detail::map_720(*ctx.mapper, 280.0, 120.0, 720.0, 180.0);
+    const Point advance_pt = detail::map_pt_720(*ctx.mapper, 640.0, 540.0);
+
+    auto safe_exit_ability = [&]() {
+        if (auto ec = ctx.frames->capture(); ec.ok() && !ec.value.empty() && !detail::is_main_world_hud(ctx, ec.value.view())) {
+            routine::click_close_x_or_fallback(ctx, ec.value.view());
+            sleep_interruptible(ctx, 0.45);
+        }
+        (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name);
+    };
+
+    if (kind == NeighborAbilityKind::DollExchange) {
+        bool exchanged = false;
+        for (int step = 0; step < 20 && !ctx.should_stop(); ++step) {
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) break;
+            const ImageView fv = cap.value.view();
+            if (detail::is_main_world_hud(ctx, fv) && !DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper)) {
+                out.status = exchanged ? NeighborTaskStatus::Done : NeighborTaskStatus::NeedsVerify;
+                out.reason_code = exchanged ? "ok" : "verify";
+                return out;
+            }
+            const auto hits = detail::ocr_roi(ctx, fv, full_roi);
+            std::optional<OcrHit> click_hit;
+            const DollExchangeStep ds = decide_doll_exchange_step(hits, click_hit);
+            if (ds == DollExchangeStep::PaymentBlocked) {
+                safe_exit_ability();
+                out.status = NeighborTaskStatus::Skipped;
+                out.reason_code = "payment_blocked";
+                out.detail = "玩偶兑换出现付费/星钻提示，已安全拦截";
+                return out;
+            }
+            if (ds == DollExchangeStep::LimitReached) {
+                safe_exit_ability();
+                out.status = exchanged ? NeighborTaskStatus::Done : NeighborTaskStatus::LimitReached;
+                out.reason_code = "limit_reached";
+                return out;
+            }
+            if (ds == DollExchangeStep::MaterialInsufficient) {
+                safe_exit_ability();
+                out.status = NeighborTaskStatus::Skipped;
+                out.reason_code = "material_insufficient";
+                out.detail = "兑换材料不足，已跳过";
+                return out;
+            }
+            if (ds == DollExchangeStep::ClaimReward) {
+                exchanged = true;
+                (void)routine::dismiss_reward_popup(ctx, 2, false);
+                sleep_interruptible(ctx, 0.55);
+                continue;
+            }
+            if ((ds == DollExchangeStep::Exchange || ds == DollExchangeStep::Confirm) && click_hit.has_value()) {
+                if (ds == DollExchangeStep::Confirm) exchanged = true;
+                (void)ctx.touch->click(click_hit->box.center().x, click_hit->box.center().y);
+                sleep_interruptible(ctx, 0.85);
+                continue;
+            }
+            if (ds == DollExchangeStep::Exit && click_hit.has_value()) {
+                (void)ctx.touch->click(click_hit->box.center().x, click_hit->box.center().y);
+                sleep_interruptible(ctx, 0.70);
+                break;
+            }
+            (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+            sleep_interruptible(ctx, 0.70);
+        }
+        safe_exit_ability();
+        out.status = exchanged ? NeighborTaskStatus::Done : NeighborTaskStatus::Failed;
+        out.reason_code = exchanged ? "ok" : "timeout";
+        return out;
+    }
+
+    if (kind == NeighborAbilityKind::HatBlindBox) {
+        bool opened = false;
+        for (int step = 0; step < 20 && !ctx.should_stop(); ++step) {
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) break;
+            const ImageView fv = cap.value.view();
+            if (detail::is_main_world_hud(ctx, fv) && !DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper)) {
+                out.status = opened ? NeighborTaskStatus::Done : NeighborTaskStatus::NeedsVerify;
+                out.reason_code = opened ? "ok" : "verify";
+                return out;
+            }
+            const auto hits = detail::ocr_roi(ctx, fv, full_roi);
+            std::optional<OcrHit> click_hit;
+            const BlindBoxStep bs = decide_hat_blindbox_step(hits, click_hit);
+            if (bs == BlindBoxStep::PaymentBlocked) {
+                safe_exit_ability();
+                out.status = NeighborTaskStatus::Skipped;
+                out.reason_code = "payment_blocked";
+                out.detail = "帽子盲盒出现付费/星钻提示，已安全拦截";
+                return out;
+            }
+            if (bs == BlindBoxStep::LimitReached) {
+                safe_exit_ability();
+                out.status = opened ? NeighborTaskStatus::Done : NeighborTaskStatus::LimitReached;
+                out.reason_code = "limit_reached";
+                return out;
+            }
+            if (bs == BlindBoxStep::ClaimReward) {
+                opened = true;
+                (void)routine::dismiss_reward_popup(ctx, 2, false);
+                sleep_interruptible(ctx, 0.55);
+                continue;
+            }
+            if ((bs == BlindBoxStep::OpenFree || bs == BlindBoxStep::Confirm) && click_hit.has_value()) {
+                if (bs == BlindBoxStep::OpenFree) opened = true;
+                (void)ctx.touch->click(click_hit->box.center().x, click_hit->box.center().y);
+                sleep_interruptible(ctx, 0.90);
+                continue;
+            }
+            if (bs == BlindBoxStep::Exit && click_hit.has_value()) {
+                (void)ctx.touch->click(click_hit->box.center().x, click_hit->box.center().y);
+                sleep_interruptible(ctx, 0.70);
+                break;
+            }
+            (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+            sleep_interruptible(ctx, 0.70);
+        }
+        safe_exit_ability();
+        out.status = opened ? NeighborTaskStatus::Done : NeighborTaskStatus::Failed;
+        out.reason_code = opened ? "ok" : "timeout";
+        return out;
+    }
+
+    if (kind == NeighborAbilityKind::LuckyStone) {
+        int stones_opened = 0;
+        const int max_stones = std::clamp(cfg.rebeier_max_stones, 1, kRebeierMaxDailyStones);
+        for (int step = 0; step < 30 && !ctx.should_stop(); ++step) {
+            auto cap = ctx.frames->capture();
+            if (!cap.ok() || cap.value.empty()) break;
+            const ImageView fv = cap.value.view();
+            if (detail::is_main_world_hud(ctx, fv) && !DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper)) {
+                out.stone_count = stones_opened;
+                out.status = stones_opened > 0 ? NeighborTaskStatus::Done : NeighborTaskStatus::NeedsVerify;
+                out.reason_code = stones_opened > 0 ? "ok" : "verify";
+                return out;
+            }
+            const auto hits = detail::ocr_roi(ctx, fv, full_roi);
+            std::optional<OcrHit> click_hit;
+            const LuckyStoneStep ls = decide_lucky_stone_step(hits, stones_opened, max_stones, click_hit);
+            if (ls == LuckyStoneStep::PaymentBlocked) {
+                safe_exit_ability();
+                out.stone_count = stones_opened;
+                out.status = stones_opened > 0 ? NeighborTaskStatus::Done : NeighborTaskStatus::Skipped;
+                out.reason_code = "payment_blocked";
+                out.detail = "猜猜石出现付费/星钻提示，已安全停止";
+                return out;
+            }
+            if (ls == LuckyStoneStep::LimitReached) {
+                safe_exit_ability();
+                out.stone_count = std::max(stones_opened, kRebeierMaxDailyStones);
+                out.status = stones_opened > 0 ? NeighborTaskStatus::Done : NeighborTaskStatus::LimitReached;
+                out.reason_code = "stones_exhausted";
+                out.detail = "今日开石次数已用完";
+                return out;
+            }
+            if (ls == LuckyStoneStep::MaxStonesReached) {
+                safe_exit_ability();
+                // 已达用户配置上限：保留真实已开颗数，严禁误报为 3/3 耗尽
+                out.stone_count = stones_opened;
+                out.status = NeighborTaskStatus::Done;
+                out.reason_code = "max_stones_reached";
+                out.detail = "已达配置开石上限（" + std::to_string(stones_opened) + "/" +
+                             std::to_string(max_stones) + "）";
+                return out;
+            }
+            if (ls == LuckyStoneStep::ClaimReward) {
+                ++stones_opened;
+                (void)routine::dismiss_reward_popup(ctx, 2, false);
+                sleep_interruptible(ctx, 0.55);
+                continue;
+            }
+            if ((ls == LuckyStoneStep::CrackStone || ls == LuckyStoneStep::ContinueNext) && click_hit.has_value()) {
+                (void)ctx.touch->click(click_hit->box.center().x, click_hit->box.center().y);
+                sleep_interruptible(ctx, 0.90);
+                continue;
+            }
+            if (ls == LuckyStoneStep::Exit && click_hit.has_value()) {
+                (void)ctx.touch->click(click_hit->box.center().x, click_hit->box.center().y);
+                sleep_interruptible(ctx, 0.70);
+                break;
+            }
+            (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+            sleep_interruptible(ctx, 0.70);
+        }
+        safe_exit_ability();
+        out.stone_count = stones_opened;
+        out.status = stones_opened > 0 ? NeighborTaskStatus::Done : NeighborTaskStatus::Failed;
+        out.reason_code = stones_opened > 0 ? "ok" : "timeout";
+        return out;
+    }
+
+    // NeighborAbilityKind::TrafficQuiz（哈佩诺交通问答）
+    int answered_rounds = 0;
+    for (int step = 0; step < 30 && !ctx.should_stop(); ++step) {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) break;
+        const ImageView fv = cap.value.view();
+        if (routine::has_reward_popup_overlay(ctx, fv)) {
+            (void)routine::dismiss_reward_popup(ctx, 2, false);
+            continue;
+        }
+        const auto pills = DialogueDetector::find_choice_pills(fv, *ctx.mapper);
+        const bool has_bubble = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+        if (!has_bubble && detail::is_main_world_hud(ctx, fv) && pills.empty()) {
+            out.status = answered_rounds > 0 ? NeighborTaskStatus::Done : NeighborTaskStatus::NeedsVerify;
+            out.reason_code = answered_rounds > 0 ? "quiz_answered" : "verify";
+            return out;
+        }
+        const auto body_hits = detail::ocr_roi(ctx, fv, body_roi);
+        if (!are_neighbor_ocr_hits_payment_safe(body_hits)) {
+            safe_exit_ability();
+            out.status = NeighborTaskStatus::Skipped;
+            out.reason_code = "payment_blocked";
+            out.detail = "交通问答出现付费/星钻提示，已安全退出";
+            return out;
+        }
+        std::string qtext;
+        for (const auto& bh : body_hits) qtext += bh.text;
+        if (qtext.find("今日已答") != std::string::npos || qtext.find("次数已用完") != std::string::npos ||
+            qtext.find("明天再来") != std::string::npos) {
+            safe_exit_ability();
+            out.status = answered_rounds > 0 ? NeighborTaskStatus::Done : NeighborTaskStatus::LimitReached;
+            out.reason_code = "limit_reached";
+            return out;
+        }
+
+        if (!pills.empty()) {
+            const auto chits = routine::collect_dialogue_choices(ctx, fv, choice_roi, pills, target_name);
+            if (!are_neighbor_ocr_hits_payment_safe(chits)) {
+                safe_exit_ability();
+                out.status = NeighborTaskStatus::Skipped;
+                out.reason_code = "payment_blocked";
+                return out;
+            }
+            std::vector<std::string> opt_texts;
+            opt_texts.reserve(chits.size());
+            for (const auto& ch : chits) opt_texts.push_back(ch.text);
+            const TrafficQuizDecision qdec = choose_traffic_quiz_answer(qtext, opt_texts);
+            if (qdec.choice_index >= 0 && static_cast<std::size_t>(qdec.choice_index) < chits.size()) {
+                ++answered_rounds;
+                const auto& chosen = chits[static_cast<std::size_t>(qdec.choice_index)];
+                (void)ctx.touch->click(chosen.box.center().x, chosen.box.center().y);
+                sleep_interruptible(ctx, 0.90);
+                continue;
+            }
+        }
+        (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+        sleep_interruptible(ctx, 0.75);
+    }
+
+    safe_exit_ability();
+    out.status = answered_rounds > 0 ? NeighborTaskStatus::Done : NeighborTaskStatus::Failed;
+    out.reason_code = answered_rounds > 0 ? "quiz_answered" : "timeout";
+    return out;
+}
+
+NeighborTaskOutcome execute_neighbor_invite_companion(TaskContext& ctx,
+                                                      std::string_view target_name,
+                                                      const std::vector<OcrHit>& submenu_hits) {
+    NeighborTaskOutcome out{};
+    if (!ctx.frames || !ctx.touch || !ctx.mapper) {
+        out.status = NeighborTaskStatus::Failed;
+        out.reason_code = "missing_deps";
+        return out;
+    }
+    if (!are_neighbor_ocr_hits_payment_safe(submenu_hits)) {
+        out.status = NeighborTaskStatus::Skipped;
+        out.reason_code = "payment_blocked";
+        return out;
+    }
+
+    const Rect choice_roi = ctx.mapper->has_roi("dialogue_choice")
+                                ? ctx.mapper->roi("dialogue_choice")
+                                : detail::map_720(*ctx.mapper, 680.0, 140.0, 580.0, 420.0);
+    const Rect modal_btns_roi = ctx.mapper->has_roi("modal_buttons")
+                                    ? ctx.mapper->roi("modal_buttons")
+                                    : detail::map_720(*ctx.mapper, 280.0, 380.0, 720.0, 220.0);
+    const Rect modal_title_roi = ctx.mapper->has_roi("modal_title")
+                                     ? ctx.mapper->roi("modal_title")
+                                     : detail::map_720(*ctx.mapper, 280.0, 120.0, 720.0, 180.0);
+
+    for (const auto& h : submenu_hits) {
+        if (is_neighbor_companion_already_active(h.text)) {
+            (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name);
+            out.status = NeighborTaskStatus::Done;
+            out.reason_code = "companion_active";
+            return out;
+        }
+    }
+
+    std::optional<OcrHit> comp_entry;
+    for (const auto& h : submenu_hits) {
+        if (is_neighbor_companion_entry(h.text)) {
+            comp_entry = h;
+            break;
+        }
+    }
+    if (!comp_entry.has_value()) {
+        out.status = NeighborTaskStatus::Skipped;
+        out.reason_code = "no_entry";
+        return out;
+    }
+
+    if (!ctx.touch->click(comp_entry->box.center().x, comp_entry->box.center().y)) {
+        out.status = NeighborTaskStatus::Failed;
+        out.reason_code = "touch_failed";
+        return out;
+    }
+    sleep_interruptible(ctx, 1.00);
+
+    const Point advance_pt = detail::map_pt_720(*ctx.mapper, 640.0, 540.0);
+    for (int step = 0; step < 16 && !ctx.should_stop(); ++step) {
+        auto cap = ctx.frames->capture();
+        if (!cap.ok() || cap.value.empty()) break;
+        const ImageView fv = cap.value.view();
+        const auto pills = DialogueDetector::find_choice_pills(fv, *ctx.mapper);
+        const bool has_bubble = DialogueDetector::has_cream_bubble_body(fv, *ctx.mapper);
+        if (!has_bubble && detail::is_main_world_hud(ctx, fv) && pills.empty()) {
+            out.status = NeighborTaskStatus::Done;
+            out.reason_code = "ok";
+            return out;
+        }
+        if (!pills.empty()) {
+            const auto chits = routine::collect_dialogue_choices(ctx, fv, choice_roi, pills, target_name);
+            if (!are_neighbor_ocr_hits_payment_safe(chits)) {
+                (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name);
+                out.status = NeighborTaskStatus::Skipped;
+                out.reason_code = "payment_blocked";
+                return out;
+            }
+            std::optional<OcrHit> confirm_hit;
+            for (const auto& ch : chits) {
+                const std::string c = detail::compact_ascii_ws(ch.text);
+                if (c.find("好的") != std::string::npos || c.find("出发") != std::string::npos ||
+                    c.find("一起走") != std::string::npos || c == "确定" || c == "确认") {
+                    confirm_hit = ch;
+                    break;
+                }
+            }
+            if (confirm_hit.has_value()) {
+                (void)ctx.touch->click(confirm_hit->box.center().x, confirm_hit->box.center().y);
+                sleep_interruptible(ctx, 0.85);
+                continue;
+            }
+        }
+        (void)ctx.touch->click(advance_pt.x, advance_pt.y);
+        sleep_interruptible(ctx, 0.75);
+    }
+
+    (void)routine::wait_dialogue_exit(ctx, choice_roi, modal_btns_roi, modal_title_roi, target_name);
+    out.status = NeighborTaskStatus::NeedsVerify;
+    out.reason_code = "verify";
+    return out;
+}
+
+JsonValue build_neighbor_daily_report_event_json(const NeighborDailyReport& report) {
+    JsonValue rows_arr = JsonValue::array();
+    for (const auto& row : report.rows) {
+        JsonValue item = JsonValue::object();
+        item.set("neighbor_id", row.neighbor_id);
+        item.set("neighbor_name", row.neighbor_name);
+        item.set("request", serialize_task_outcome(row.request));
+        item.set("chat", serialize_task_outcome(row.chat));
+        item.set("gift", serialize_task_outcome(row.gift));
+        item.set("special", serialize_task_outcome(row.special));
+        item.set("companion", serialize_task_outcome(row.companion));
+        rows_arr.push_back(std::move(item));
+    }
+
+    JsonValue obj = JsonValue::object();
+    obj.set("phase", std::string(kNeighborDailyReportPhase));
+    obj.set("event", std::string(kNeighborDailyReportPhase));
+    obj.set("task", "PetitDailyNeighbor");
+    obj.set("schema_version", kNeighborDailyReportSchemaVersion);
+    obj.set("day_key", report.day_key);
+    obj.set("rows", std::move(rows_arr));
+    return obj;
+}
+
+void emit_neighbor_daily_report_event(TaskContext& ctx, const NeighborDailyReport& report) {
+    if (report.rows.empty()) return;
+    detail::emit_metric_json(ctx, build_neighbor_daily_report_event_json(report));
+}
+
+DailyNeighborExtResult run_daily_neighbor_ext(TaskContext& ctx, const NeighborExtConfig& ext_cfg) {
+    DailyNeighborExtResult ext_res{};
+    const DailyNeighborConfig& cfg = ext_cfg.base;
+    DailyNeighborResult& res = ext_res.base;
+    ext_res.report.day_key =
+        ext_cfg.day_key_override.empty() ? current_neighbor_game_day_key() : ext_cfg.day_key_override;
+
+    auto sync_return = [&]() -> DailyNeighborExtResult {
+        ext_res.ok = res.ok;
+        ext_res.message = res.message;
+        return ext_res;
+    };
+
     if (ctx.should_stop()) {
         res.ok = false;
         res.message = "每日友邻已手动停止";
-        return res;
+        return sync_return();
     }
     if (!ctx.frames || !ctx.touch || !ctx.clock || !ctx.mapper) {
         res.ok = false;
         res.message = "每日友邻缺少运行时截图、触控或坐标句柄";
         detail::emit_warn(ctx, res.message);
-        return res;
+        return sync_return();
     }
 
-    if (cfg.custom_selection) {
+    if (cfg.custom_selection && !ext_cfg.accept_requests && !ext_cfg.use_special_ability && !ext_cfg.invite_companion) {
         bool any_action_enabled = false;
         for (const auto& e : cfg.entries) {
             if (e.chat || e.gift) {
@@ -2994,7 +4289,7 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
             res.neighbors_skipped = static_cast<int>(cfg.entries.size());
             res.message = "已选友邻的闲聊与送礼开关均已关闭，无需执行";
             detail::emit_info(ctx, res.message);
-            return res;
+            return sync_return();
         }
     }
 
@@ -3003,7 +4298,7 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
 
     if (!clear_blocking_popups_to_world(ctx, res)) {
         detail::emit_warn(ctx, res.message);
-        return res;
+        return sync_return();
     }
 
     nav::NavSession nav;
@@ -3011,11 +4306,16 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
 
     std::set<std::string> processed_names;
     std::set<std::string> skipped_names;
+    std::map<std::string, NeighborDailyReportRow> report_rows;
+    bool companion_already_invited = false;
 
     auto all_custom_targets_handled = [&]() -> bool {
         if (!cfg.custom_selection) return false;
         for (const auto& e : cfg.entries) {
-            if (!e.chat && !e.gift) continue;
+            const bool need_any = e.chat || e.gift || ext_cfg.accept_requests ||
+                                  is_ability_enabled_for_neighbor(e.name, ext_cfg) ||
+                                  is_companion_eligible_for_neighbor(e.name, ext_cfg, companion_already_invited);
+            if (!need_any) continue;
             if (processed_names.count(e.name) == 0 && skipped_names.count(e.name) == 0) {
                 return false;
             }
@@ -3027,7 +4327,8 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
         if (all_custom_targets_handled()) {
             break;
         }
-        auto next_visit = find_and_track_next_neighbor_on_map(ctx, cfg, processed_names, skipped_names, res);
+        auto next_visit = find_and_track_next_neighbor_on_map(
+            ctx, ext_cfg, companion_already_invited, processed_names, skipped_names, report_rows, res);
         if (ctx.should_stop()) break;
         if (!next_visit.has_value()) {
             break;
@@ -3035,6 +4336,7 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
 
         const std::string target_name = next_visit->name;
         processed_names.insert(target_name);
+        NeighborDailyReportRow& report_row = ensure_report_row(report_rows, target_name);
 
         bool near_target = false;
         bool entered_house = false;
@@ -3049,8 +4351,6 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
         }
 
         if (!near_target && !door_entry_hit.has_value()) {
-            // 优先采用纯 3D 蓝色信标直追（零开图打断，避免反复开地图或走过）；
-            // 仅在纯信标阶段未能抵达目标时，才按需懒加载缓存地图（低频检查点）做辅助绕行。
             const double primary_beacon_s =
                 cfg.use_cached_map ? std::max(25.0, cfg.nav_timeout_s * 0.72) : cfg.nav_timeout_s;
 
@@ -3061,7 +4361,7 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
             beacon_cfg.allow_sprint = true;
             beacon_cfg.allow_jump = true;
             beacon_cfg.use_cached_map = false;
-            beacon_cfg.auto_open_map_track = false; // 刚才已在地图点击「寻找」
+            beacon_cfg.auto_open_map_track = false;
 
             auto check_post_nav_arrival = [&](bool reported_arrived) {
                 if (auto ac = ctx.frames->capture(); ac.ok() && !ac.value.empty()) {
@@ -3080,11 +4380,10 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
             if (bres.interrupt_reason == "network_fatal") {
                 res.ok = false;
                 res.message = bres.message;
-                return res;
+                return sync_return();
             }
             check_post_nav_arrival(bres.arrived);
 
-            // 纯信标阶段未抵达（如遇高台/河道绕路需求）且允许缓存地图辅助时，启用低频地图辅助补救一次。
             if (!near_target && !door_entry_hit.has_value() && cfg.use_cached_map && !ctx.should_stop()) {
                 const double aux_budget_s = std::clamp(cfg.nav_timeout_s - bres.elapsed_s, 18.0, 45.0);
                 detail::emit_info(ctx, "每日友邻：信标直追暂未抵达「" + target_name +
@@ -3117,13 +4416,12 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
                 if (ares.interrupt_reason == "network_fatal") {
                     res.ok = false;
                     res.message = ares.message;
-                    return res;
+                    return sync_return();
                 }
                 check_post_nav_arrival(ares.arrived);
             }
         }
 
-        // 若目标友邻在屋内（寻路抵达房门弹出「进入<友邻名>的家」），自动进屋并沿屋内蓝色信标接近友邻。
         if (!near_target && door_entry_hit.has_value() && !ctx.should_stop()) {
             if (enter_neighbor_house(ctx, target_name, *door_entry_hit)) {
                 entered_house = true;
@@ -3134,8 +4432,54 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
         bool any_failed_for_target = false;
         if (!near_target) {
             any_failed_for_target = true;
+            if (next_visit->need_chat) {
+                report_row.chat.status = NeighborTaskStatus::Failed;
+                report_row.chat.reason_code = "nav_failed";
+            }
+            if (next_visit->need_gift) {
+                report_row.gift.status = NeighborTaskStatus::Failed;
+                report_row.gift.reason_code = "nav_failed";
+            }
+            if (next_visit->need_request) {
+                report_row.request.status = NeighborTaskStatus::Failed;
+                report_row.request.reason_code = "nav_failed";
+            }
+            if (next_visit->need_ability) {
+                report_row.special.status = NeighborTaskStatus::Failed;
+                report_row.special.reason_code = "nav_failed";
+            }
+            if (next_visit->need_companion) {
+                report_row.companion.status = NeighborTaskStatus::Failed;
+                report_row.companion.reason_code = "nav_failed";
+            }
             detail::emit_warn(ctx, "每日友邻：未能接近「" + target_name + "」对话位置，继续下一位");
         } else {
+            // 0) 可选：接取友邻委托（accept_requests）
+            if (next_visit->need_request && !ctx.should_stop()) {
+                std::vector<OcrHit> submenu_hits;
+                const auto st = enter_neighbor_submenu(ctx, target_name, SubmenuMode::NeedRequest, submenu_hits);
+                if (st == SubmenuEnterStatus::EntryAbsentExited) {
+                    report_row.request.status = NeighborTaskStatus::NotRefreshed;
+                    report_row.request.reason_code = "not_refreshed";
+                } else if (st == SubmenuEnterStatus::PaymentBlockedExited) {
+                    report_row.request.status = NeighborTaskStatus::Skipped;
+                    report_row.request.reason_code = "payment_blocked";
+                } else if (st == SubmenuEnterStatus::Entered) {
+                    report_row.request = execute_neighbor_accept_request(ctx, target_name, submenu_hits);
+                    if (report_row.request.status == NeighborTaskStatus::Accepted) {
+                        ++ext_res.requests_accepted;
+                        detail::emit_info(ctx, "每日友邻：已接取「" + target_name + "」今日委托");
+                    } else if (report_row.request.status == NeighborTaskStatus::Failed) {
+                        any_failed_for_target = true;
+                    }
+                } else {
+                    report_row.request.status = NeighborTaskStatus::Failed;
+                    report_row.request.reason_code = "submenu_failed";
+                    any_failed_for_target = true;
+                }
+                sleep_interruptible(ctx, 0.50);
+            }
+
             // 1) 执行每日闲聊
             if (next_visit->need_chat && !ctx.should_stop()) {
                 std::vector<OcrHit> submenu_hits;
@@ -3143,9 +4487,13 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
                 if (st == SubmenuEnterStatus::Entered &&
                     execute_neighbor_daily_chat(ctx, target_name, submenu_hits)) {
                     ++res.neighbors_chatted;
+                    report_row.chat.status = NeighborTaskStatus::Done;
+                    report_row.chat.reason_code = "ok";
                     detail::emit_info(ctx, "每日友邻：已完成与「" + target_name + "」的每日闲聊");
                 } else {
                     any_failed_for_target = true;
+                    report_row.chat.status = NeighborTaskStatus::Failed;
+                    report_row.chat.reason_code = "chat_failed";
                     detail::emit_warn(ctx, "每日友邻：与「" + target_name + "」每日闲聊未完成");
                 }
                 sleep_interruptible(ctx, 0.55);
@@ -3157,19 +4505,77 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
                 const auto st = enter_neighbor_submenu(ctx, target_name, SubmenuMode::NeedGift, submenu_hits);
                 if (st == SubmenuEnterStatus::AlreadyGiftedExited) {
                     ++res.neighbors_skipped;
+                    report_row.gift.status = NeighborTaskStatus::Done;
+                    report_row.gift.reason_code = "already_done";
                 } else if (st == SubmenuEnterStatus::Entered &&
                            execute_neighbor_daily_gift(ctx, target_name, cfg, submenu_hits)) {
                     ++res.neighbors_gifted;
+                    report_row.gift.status = NeighborTaskStatus::Done;
+                    report_row.gift.reason_code = "ok";
                     detail::emit_info(ctx, "每日友邻：已完成向「" + target_name + "」每日送礼");
                 } else {
                     any_failed_for_target = true;
+                    report_row.gift.status = NeighborTaskStatus::Failed;
+                    report_row.gift.reason_code = "gift_failed";
                     detail::emit_warn(ctx, "每日友邻：向「" + target_name + "」每日送礼未完成");
                 }
                 sleep_interruptible(ctx, 0.55);
             }
+
+            // 3) 可选：执行友邻特殊能力（绵朵莉玩偶兑换 / 多杰朗帽子盲盒 / 热贝尔猜猜石 / 哈佩诺交通问答）
+            if (next_visit->need_ability && !ctx.should_stop()) {
+                std::vector<OcrHit> submenu_hits;
+                const auto st = enter_neighbor_submenu(ctx, target_name, SubmenuMode::NeedAbility, submenu_hits);
+                if (st == SubmenuEnterStatus::EntryAbsentExited) {
+                    report_row.special.status = NeighborTaskStatus::Skipped;
+                    report_row.special.reason_code = "no_entry";
+                } else if (st == SubmenuEnterStatus::PaymentBlockedExited) {
+                    report_row.special.status = NeighborTaskStatus::Skipped;
+                    report_row.special.reason_code = "payment_blocked";
+                } else if (st == SubmenuEnterStatus::Entered) {
+                    report_row.special = execute_neighbor_special_ability(ctx, target_name, ext_cfg, submenu_hits);
+                    if (report_row.special.status == NeighborTaskStatus::Done) {
+                        ++ext_res.abilities_used;
+                        detail::emit_info(ctx, "每日友邻：已完成「" + target_name + "」友邻能力");
+                    } else if (report_row.special.status == NeighborTaskStatus::Failed) {
+                        any_failed_for_target = true;
+                    }
+                } else {
+                    report_row.special.status = NeighborTaskStatus::Failed;
+                    report_row.special.reason_code = "submenu_failed";
+                    any_failed_for_target = true;
+                }
+                sleep_interruptible(ctx, 0.55);
+            }
+
+            // 4) 可选：邀请同行（invite_companion；同一时间最多同行一位）
+            if (next_visit->need_companion && !companion_already_invited && !ctx.should_stop()) {
+                std::vector<OcrHit> submenu_hits;
+                const auto st = enter_neighbor_submenu(ctx, target_name, SubmenuMode::NeedCompanion, submenu_hits);
+                if (st == SubmenuEnterStatus::EntryAbsentExited) {
+                    report_row.companion.status = NeighborTaskStatus::Skipped;
+                    report_row.companion.reason_code = "no_entry";
+                } else if (st == SubmenuEnterStatus::PaymentBlockedExited) {
+                    report_row.companion.status = NeighborTaskStatus::Skipped;
+                    report_row.companion.reason_code = "payment_blocked";
+                } else if (st == SubmenuEnterStatus::Entered) {
+                    report_row.companion = execute_neighbor_invite_companion(ctx, target_name, submenu_hits);
+                    if (report_row.companion.status == NeighborTaskStatus::Done) {
+                        companion_already_invited = true;
+                        ++ext_res.companions_invited;
+                        detail::emit_info(ctx, "每日友邻：已邀请「" + target_name + "」同行");
+                    } else if (report_row.companion.status == NeighborTaskStatus::Failed) {
+                        any_failed_for_target = true;
+                    }
+                } else {
+                    report_row.companion.status = NeighborTaskStatus::Failed;
+                    report_row.companion.reason_code = "submenu_failed";
+                    any_failed_for_target = true;
+                }
+                sleep_interruptible(ctx, 0.50);
+            }
         }
 
-        // 若本次互动进入过友邻房屋（或当前仍在室内），完成后务必走出房屋回到室外大世界再继续下一位。
         if (!ctx.should_stop()) {
             bool still_indoor = entered_house;
             if (!still_indoor) {
@@ -3192,21 +4598,47 @@ DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConf
         }
     }
 
+    ext_res.report.rows.reserve(report_rows.size());
+    for (auto& kv : report_rows) {
+        ext_res.report.rows.push_back(std::move(kv.second));
+    }
+    if (ext_cfg.emit_daily_report && !ext_res.report.rows.empty()) {
+        emit_neighbor_daily_report_event(ctx, ext_res.report);
+    }
+
     if (ctx.should_stop()) {
         res.ok = false;
         res.message = "每日友邻已手动停止（闲聊 " + std::to_string(res.neighbors_chatted) + " 位，送礼 " +
                       std::to_string(res.neighbors_gifted) + " 位）";
-        return res;
+        return sync_return();
     }
 
-    res.ok = (res.neighbors_failed == 0 || (res.neighbors_chatted + res.neighbors_gifted) > 0);
+    const int total_done = res.neighbors_chatted + res.neighbors_gifted + ext_res.requests_accepted +
+                           ext_res.abilities_used + ext_res.companions_invited;
+    res.ok = (res.neighbors_failed == 0 || total_done > 0);
     res.message = "每日友邻完成：闲聊 " + std::to_string(res.neighbors_chatted) + " 位，送礼 " +
-                  std::to_string(res.neighbors_gifted) + " 位，跳过 " +
-                  std::to_string(res.neighbors_skipped) + " 位" +
-                  (res.neighbors_failed > 0 ? ("，失败 " + std::to_string(res.neighbors_failed) + " 位")
-                                            : std::string());
+                  std::to_string(res.neighbors_gifted) + " 位";
+    if (ext_res.requests_accepted > 0) {
+        res.message += "，委托 " + std::to_string(ext_res.requests_accepted) + " 位";
+    }
+    if (ext_res.abilities_used > 0) {
+        res.message += "，能力 " + std::to_string(ext_res.abilities_used) + " 位";
+    }
+    if (ext_res.companions_invited > 0) {
+        res.message += "，同行 " + std::to_string(ext_res.companions_invited) + " 位";
+    }
+    res.message += "，跳过 " + std::to_string(res.neighbors_skipped) + " 位";
+    if (res.neighbors_failed > 0) {
+        res.message += "，失败 " + std::to_string(res.neighbors_failed) + " 位";
+    }
     detail::emit_info(ctx, res.message);
-    return res;
+    return sync_return();
+}
+
+DailyNeighborResult run_daily_neighbor(TaskContext& ctx, const DailyNeighborConfig& cfg) {
+    NeighborExtConfig ext_cfg{};
+    ext_cfg.base = cfg;
+    return run_daily_neighbor_ext(ctx, ext_cfg).base;
 }
 
 } // namespace petit

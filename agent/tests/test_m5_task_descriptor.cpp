@@ -14,8 +14,8 @@ namespace {
 using petit::common::TaskDescriptor;
 using petit::common::TaskMaturity;
 
-// 编译期守门：锁定 51 项表大小与核心字符串转换常量表达式能力。
-static_assert(petit::common::kTaskDescriptors.size() == 57u, "任务表必须精确包含 57 项任务");
+// 编译期守门：锁定 60 项表大小与核心字符串转换常量表达式能力。
+static_assert(petit::common::kTaskDescriptors.size() == 60u, "任务表必须精确包含 60 项任务");
 static_assert(petit::common::to_string(TaskMaturity::Stable) == "stable");
 static_assert(petit::common::to_string(TaskMaturity::New) == "new");
 static_assert(petit::common::to_string(TaskMaturity::Experimental) == "experimental");
@@ -51,7 +51,17 @@ static_assert(petit::common::find_task_descriptor("PetitDailyFriendChat")->matur
 static_assert(petit::common::find_task_descriptor("PetitDailyNeighbor") != nullptr);
 static_assert(petit::common::find_task_descriptor("PetitDailyNeighbor")->domain == "routine");
 static_assert(petit::common::find_task_descriptor("PetitDailyNeighbor")->maturity == TaskMaturity::New);
+static_assert(petit::common::find_task_descriptor("PetitNeighborPreferenceScan") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitNeighborPreferenceScan")->domain == "routine");
+static_assert(petit::common::find_task_descriptor("PetitNeighborPreferenceScan")->maturity == TaskMaturity::New);
+static_assert(petit::common::find_task_descriptor("PetitFurnitureDyeing") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitFurnitureDyeing")->domain == "routine");
+static_assert(petit::common::find_task_descriptor("PetitFurnitureDyeing")->maturity == TaskMaturity::New);
+static_assert(petit::common::find_task_descriptor_for_action("maapetit.dye_furniture") != nullptr);
 static_assert(petit::common::find_task_descriptor("PetitGlenSellDailyFish")->domain == "craft_shop");
+static_assert(petit::common::find_task_descriptor("PetitGlenSellDishes") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitGlenSellDishes")->domain == "craft_shop");
+static_assert(petit::common::find_task_descriptor("PetitGlenSellDishes")->maturity == TaskMaturity::New);
 static_assert(petit::common::find_task_descriptor("PetitShopItemScan") != nullptr);
 static_assert(petit::common::find_task_descriptor("PetitShopItemScan")->domain == "craft_shop");
 static_assert(petit::common::find_task_descriptor("PetitShopItemScan")->maturity == TaskMaturity::New);
@@ -117,9 +127,9 @@ void test_descriptor_table_integrity_and_distribution() {
         }
     }
 
-    expect_true(seen_names.size() == 57u, "exactly 57 unique tasks");
+    expect_true(seen_names.size() == 60u, "exactly 60 unique tasks");
     expect_true(stable_count == 27, "exactly 27 stable tasks");
-    expect_true(new_count == 20, "exactly 20 new tasks");
+    expect_true(new_count == 23, "exactly 23 new tasks");
     expect_true(exp_count == 10, "exactly 10 experimental tasks");
 
     const std::set<std::string_view> expected_exp = {
@@ -140,11 +150,14 @@ void test_descriptor_table_integrity_and_distribution() {
         "PetitOpenMeteors",
         "PetitDailyFriendChat",
         "PetitDailyNeighbor",
+        "PetitNeighborPreferenceScan",
         "PetitBackpackScan",
+        "PetitFurnitureDyeing",
         "PetitValueCook",
         "PetitCraftQueue",
         "PetitShopItemScan",
         "PetitGlenSellDailyFish",
+        "PetitGlenSellDishes",
         "PetitStaminaResupply",
         "PetitCoastalPickup",
         "PetitCustomSequence",
@@ -159,12 +172,12 @@ void test_descriptor_table_integrity_and_distribution() {
     expect_true(exp_names == expected_exp, "experimental task set matches 9-task table");
     expect_true(new_names == expected_new, "new task set matches 14-task table");
 
-    // 9 业务域精确计数（与 52 任务模块化域对齐）
+    // 9 业务域精确计数（与 60 任务模块化域对齐）
     const std::map<std::string_view, int> expected_domains = {
         {"lifecycle", 4},
         {"fishing", 7},
-        {"routine", 20},
-        {"craft_shop", 8},
+        {"routine", 22},
+        {"craft_shop", 9},
         {"explore", 11},
         {"woodcutting", 2},
         {"nav", 2},
@@ -292,6 +305,6 @@ int main() {
         std::cerr << "[FAIL] test_m5_task_descriptor: " << g_failures << " failure(s)\n";
         return 1;
     }
-    std::cout << "[PASS] test_m5_task_descriptor: 48 descriptors (27 stable / 12 new / 9 experimental) verified\n";
+    std::cout << "[PASS] test_m5_task_descriptor: 60 descriptors (27 stable / 23 new / 10 experimental) verified\n";
     return 0;
 }

@@ -150,6 +150,26 @@
     ]
   },
   {
+    "name": "PetitGlenSellDishes",
+    "entry": "PetitGlenSellDishes",
+    "label": "格连料理逐份扫价与预选",
+    "description": "在格连出售界面逐格扫描料理单价与体力同步至菜谱工作台「料理处置」面板，或按处置方案逐份核对单价顺序后自动预选待售料理（默认硬保护增益菜与奇迹盛宴，永久硬锁不点击「出售」按钮）。",
+    "group": [
+      "routine"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "GlenSellDishes_Mode",
+      "GlenSellDishes_PlanJson",
+      "GlenSellDishes_ProtectBuff",
+      "GlenSellDishes_ProtectMiracle"
+    ]
+  },
+  {
     "name": "PetitStaminaResupply",
     "entry": "PetitStaminaResupply",
     "label": "体力食物自动补给",

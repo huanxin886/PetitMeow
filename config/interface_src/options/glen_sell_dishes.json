@@ -1,0 +1,60 @@
+{
+  "GlenSellDishes_Mode": {
+    "$kind": "select",
+    "label": "运行模式",
+    "description": "「扫价」逐格读取格连出售页料理单价与体力并回传菜谱工作台；「按方案预选」按预选计划逐份校验单价后自动勾选（永久硬锁绝不点击出售按钮）。",
+    "node": "PetitGlenSellDishes",
+    "default_case": "scan",
+    "cases": [
+      {
+        "name": "scan",
+        "label": "仅扫价并同步至料理处置面板（默认）",
+        "params": {
+          "mode": "scan",
+          "auto_confirm_sell": false
+        }
+      },
+      {
+        "name": "preselect",
+        "label": "按处置方案自动预选（不点击出售）",
+        "params": {
+          "mode": "preselect",
+          "auto_confirm_sell": false
+        }
+      }
+    ]
+  },
+  "GlenSellDishes_PlanJson": {
+    "$kind": "input",
+    "label": "预选处置方案 JSON",
+    "description": "由菜谱工作台「料理处置」面板一键下发的预选 JSON；仅在运行模式为「按处置方案自动预选」时生效，严禁携带自动出售标志。",
+    "node": "PetitGlenSellDishes",
+    "param": "plan_json",
+    "input_name": "plan_json",
+    "input_label": "预选方案 JSON（可由料理处置面板下发）",
+    "pipeline_type": "string",
+    "default": ""
+  },
+  "GlenSellDishes_ProtectBuff": {
+    "$kind": "switch",
+    "label": "保护增益料理",
+    "description": "开启后（默认）预选阶段硬跳过所有带效果增益的料理，避免误售高价值增益菜。",
+    "node": "PetitGlenSellDishes",
+    "param": "protect_buff",
+    "names": ["Yes", "No"],
+    "values": [true, false],
+    "default": "Yes",
+    "labels": ["开启（推荐）", "关闭"]
+  },
+  "GlenSellDishes_ProtectMiracle": {
+    "$kind": "switch",
+    "label": "保护奇迹盛宴",
+    "description": "开启后（默认）预选阶段硬跳过所有奇迹盛宴料理，避免误售稀有料理。",
+    "node": "PetitGlenSellDishes",
+    "param": "protect_miracle",
+    "names": ["Yes", "No"],
+    "values": [true, false],
+    "default": "Yes",
+    "labels": ["开启（推荐）", "关闭"]
+  }
+}

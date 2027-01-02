@@ -438,6 +438,9 @@ add_library(petit_tasks STATIC
     src/tasks/routine/task_star_visit.cpp
     src/tasks/routine/task_daily_friend_chat.cpp
     src/tasks/routine/task_daily_neighbor.cpp
+    src/tasks/routine/task_neighbor_pref_scan.cpp
+    src/tasks/routine/task_furniture_dyeing.cpp
+    src/tasks/routine/glen_sell_dishes.cpp
     src/tasks/routine/footprints_scheduler.cpp
     src/tasks/routine/harvest_catalog.cpp
     src/tasks/routine/harvest_toast_ocr.cpp
@@ -1139,4 +1142,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_backpack_scan COST 30)
     petit_add_host_test(test_craft_queue COST 30)
     petit_add_host_test(test_shop_item_scan COST 25)
+    # Wave 3: 家具染色（#1918）与格连料理逐份扫价预选（#1510）离线单测
+    petit_add_host_test(test_furniture_dyeing COST 25)
+    petit_add_host_test(test_glen_sell_dishes COST 25)
 endif()

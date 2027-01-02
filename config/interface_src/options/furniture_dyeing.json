@@ -1,0 +1,32 @@
+{
+  "FurnitureDyeing_Rounds": {
+    "$kind": "input",
+    "label": "目标染色次数",
+    "description": "连续为家具切换染色并确认的轮数（范围 1–999，默认 5）；若中途检出「色彩罐头不足」会立即安全停机。",
+    "node": "PetitFurnitureDyeing",
+    "param": "rounds",
+    "input_label": "染色次数（1–999）",
+    "default": "5",
+    "verify": "^[1-9][0-9]{0,2}$",
+    "pattern_msg": "请输入 1 到 999 之间的整数"
+  },
+  "FurnitureDyeing_StartColor": {
+    "$kind": "select",
+    "label": "首轮目标色块",
+    "description": "默认自动避开当前金色描边选中色并按 0..7 顺次轮换；也可指定首轮优先尝试的色块序号（若与当前色相同则自动顺延至下一格）。",
+    "node": "PetitFurnitureDyeing",
+    "param": "start_color_index",
+    "default_case": "auto",
+    "cases": [
+      {"name": "auto", "label": "自动轮换（默认）", "value": ""},
+      {"name": "0", "label": "色块 1（索引 0）", "value": 0},
+      {"name": "1", "label": "色块 2（索引 1）", "value": 1},
+      {"name": "2", "label": "色块 3（索引 2）", "value": 2},
+      {"name": "3", "label": "色块 4（索引 3）", "value": 3},
+      {"name": "4", "label": "色块 5（索引 4）", "value": 4},
+      {"name": "5", "label": "色块 6（索引 5）", "value": 5},
+      {"name": "6", "label": "色块 7（索引 6）", "value": 6},
+      {"name": "7", "label": "色块 8（索引 7）", "value": 7}
+    ]
+  }
+}

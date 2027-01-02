@@ -15,9 +15,12 @@
 #include "petit/cooking_task.hpp"
 #include "petit/craft_queue.hpp"
 #include "petit/flower_placement.hpp"
+#include "petit/furniture_dyeing.hpp"
 #include "petit/glen_sell.hpp"
+#include "petit/glen_sell_dishes.hpp"
 #include "petit/json_lite.hpp"
 #include "petit/nav/task_nav_actions.hpp"
+#include "petit/neighbor_ext.hpp"
 #include "petit/network_recovery.hpp"
 #include "petit/perception/frame_perception.hpp"
 #include "petit/perception/lexicon/ui_lexicon.hpp"
@@ -187,8 +190,21 @@ DEFINE_ACTION(act_daily_friend_chat, "PetitDailyFriendChat", true, {
     return r.ok;
 })
 DEFINE_ACTION(act_daily_neighbor, "PetitDailyNeighbor", true, {
-    const auto r = petit::run_daily_neighbor(ctx, petit::DailyNeighborConfig::from_json(p));
+    const auto r = petit::run_daily_neighbor_ext(ctx, petit::NeighborExtConfig::from_json(p));
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_neighbor_pref_scan, "PetitNeighborPreferenceScan", true, {
+    const auto r = petit::run_neighbor_pref_scan(ctx, petit::NeighborPrefScanConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_furniture_dyeing, "PetitFurnitureDyeing", true, {
+    const auto cfg = petit::FurnitureDyeingConfig::from_json(p);
+    const auto r = petit::run_furniture_dyeing_detailed(ctx, cfg);
+    const char* lvl = r.ok ? (r.insufficient_cans ? "WARN" : "OK")
+                           : (ctx.should_stop() ? "WARN" : "ERR");
+    rt->log_user(lvl, r.message);
     return r.ok;
 })
 DEFINE_ACTION(act_backpack_scan, "PetitBackpackScan", true, {
@@ -311,6 +327,11 @@ DEFINE_ACTION(act_shop_item_scan, "PetitShopItemScan", true, {
 })
 DEFINE_ACTION(act_glen_sell_daily_fish, "PetitGlenSellDailyFish", true, {
     const auto r = petit::run_glen_sell_daily_fish(ctx, petit::GlenSellConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_glen_sell_dishes, "PetitGlenSellDishes", true, {
+    const auto r = petit::run_glen_sell_dishes(ctx, petit::GlenSellDishesConfig::from_json(p));
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
@@ -553,7 +574,9 @@ const ActionReg kActions[] = {
     {"PetitOpenMeteors", act_open_meteors},
     {"PetitDailyFriendChat", act_daily_friend_chat},
     {"PetitDailyNeighbor", act_daily_neighbor},
+    {"PetitNeighborPreferenceScan", act_neighbor_pref_scan},
     {"PetitBackpackScan", act_backpack_scan},
+    {"PetitFurnitureDyeing", act_furniture_dyeing},
     {"PetitNpcChat", act_npc_chat},
     {"PetitFixedFishing", act_fixed_fishing},
     {"PetitCoastalFishing", act_coastal_fishing},
@@ -570,6 +593,7 @@ const ActionReg kActions[] = {
     {"PetitShopBulkBuy", act_shop_bulk_buy},
     {"PetitShopItemScan", act_shop_item_scan},
     {"PetitGlenSellDailyFish", act_glen_sell_daily_fish},
+    {"PetitGlenSellDishes", act_glen_sell_dishes},
     {"PetitPortableApplianceDeploy", act_portable_appliance_deploy},
     {"PetitPortableApplianceStow", act_portable_appliance_stow},
     {"PetitStaminaResupply", act_stamina_resupply},

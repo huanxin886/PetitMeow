@@ -768,7 +768,7 @@ void test_frame_source_capture_hotpath_and_pool() {
 void test_all_37_actions_emit_task_result() {
     std::size_t action_count = 0;
     const auto* actions = petit::agent_rt::get_registered_actions(action_count);
-    expect_true(actions != nullptr && action_count == 54u, "All 54 actions are registered");
+    expect_true(actions != nullptr && action_count == 57u, "All 57 actions are registered");
 
     const petit::MaaApiTable api = make_mock_api();
     g_maa.return_controller = false;

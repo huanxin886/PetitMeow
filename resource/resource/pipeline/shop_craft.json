@@ -80,5 +80,18 @@
       "auto_confirm_sell": false
     },
     "timeout": 1800000
+  },
+  "PetitGlenSellDishes": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitGlenSellDishes",
+    "custom_action_param": {
+      "mode": "scan",
+      "plan_json": "",
+      "protect_buff": true,
+      "protect_miracle": true,
+      "auto_confirm_sell": false
+    },
+    "timeout": 1800000
   }
 }

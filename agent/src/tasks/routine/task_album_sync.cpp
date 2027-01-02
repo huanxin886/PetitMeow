@@ -3,8 +3,10 @@
 #include "../task_internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -25,6 +27,318 @@ namespace petit {
 namespace {
 
 using namespace album_sync_detail;
+
+inline constexpr double kLowConfidenceCropMinScore = 0.35;
+inline constexpr double kLowConfidenceCropMaxScore = 0.70;
+inline constexpr double kPi = 3.14159265358979323846;
+
+// 标准 ITU-T T.81 Zig-Zag 索引映射（natural index = row * 8 + col）
+inline constexpr std::array<std::uint8_t, 64> kJpegZigZag = {
+    0,  1,  8, 16,  9,  2,  3, 10,
+    17, 24, 32, 25, 18, 11,  4,  5,
+    12, 19, 26, 33, 40, 48, 41, 34,
+    27, 20, 13,  6,  7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36,
+    29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46,
+    53, 60, 61, 54, 47, 55, 62, 63,
+};
+
+inline constexpr std::array<std::uint8_t, 64> kStdLumaQuant = {
+    16, 11, 10, 16,  24,  40,  51,  61,
+    12, 12, 14, 19,  26,  58,  60,  55,
+    14, 13, 16, 24,  40,  57,  69,  56,
+    14, 17, 22, 29,  51,  87,  80,  62,
+    18, 22, 37, 56,  68, 109, 103,  77,
+    24, 35, 55, 64,  81, 104, 113,  92,
+    49, 64, 78, 87, 103, 121, 120, 101,
+    72, 92, 95, 98, 112, 100, 103,  99,
+};
+
+inline constexpr std::array<std::uint8_t, 64> kStdChromaQuant = {
+    17, 18, 24, 47, 99, 99, 99, 99,
+    18, 21, 26, 66, 99, 99, 99, 99,
+    24, 26, 56, 99, 99, 99, 99, 99,
+    47, 66, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99,
+};
+
+inline constexpr std::array<std::uint8_t, 16> kDcLumaBits = {
+    0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+};
+inline constexpr std::array<std::uint8_t, 12> kDcLumaVals = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+};
+
+inline constexpr std::array<std::uint8_t, 16> kDcChromaBits = {
+    0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+};
+inline constexpr std::array<std::uint8_t, 12> kDcChromaVals = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+};
+
+inline constexpr std::array<std::uint8_t, 16> kAcLumaBits = {
+    0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125,
+};
+inline constexpr std::array<std::uint8_t, 162> kAcLumaVals = {
+    0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12,
+    0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
+    0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08,
+    0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0,
+    0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16,
+    0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28,
+    0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+    0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+    0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59,
+    0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+    0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79,
+    0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+    0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98,
+    0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
+    0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6,
+    0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5,
+    0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4,
+    0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+    0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea,
+    0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8,
+    0xf9, 0xfa,
+};
+
+inline constexpr std::array<std::uint8_t, 16> kAcChromaBits = {
+    0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119,
+};
+inline constexpr std::array<std::uint8_t, 162> kAcChromaVals = {
+    0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21,
+    0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71,
+    0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91,
+    0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0,
+    0x15, 0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34,
+    0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
+    0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38,
+    0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+    0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58,
+    0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+    0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78,
+    0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+    0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96,
+    0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5,
+    0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4,
+    0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3,
+    0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2,
+    0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda,
+    0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9,
+    0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8,
+    0xf9, 0xfa,
+};
+
+struct HuffCode {
+    std::uint16_t code = 0;
+    std::uint8_t bits = 0;
+};
+
+template <std::size_t N>
+std::array<HuffCode, 256> build_huff_table(const std::array<std::uint8_t, 16>& bit_counts,
+                                           const std::array<std::uint8_t, N>& vals) {
+    std::array<HuffCode, 256> table{};
+    std::uint32_t code = 0;
+    std::size_t idx = 0;
+    for (int len = 1; len <= 16; ++len) {
+        const std::uint8_t count = bit_counts[static_cast<std::size_t>(len - 1)];
+        for (std::uint8_t i = 0; i < count && idx < N; ++i, ++idx) {
+            table[vals[idx]] = HuffCode{static_cast<std::uint16_t>(code), static_cast<std::uint8_t>(len)};
+            ++code;
+        }
+        code <<= 1u;
+    }
+    return table;
+}
+
+class JpegBitWriter {
+public:
+    explicit JpegBitWriter(std::vector<std::uint8_t>& out) : out_(out) {}
+
+    void put_bits(std::uint32_t value, int count) {
+        if (count <= 0) return;
+        const std::uint32_t mask = (count >= 32) ? 0xFFFFFFFFu : ((1u << static_cast<unsigned>(count)) - 1u);
+        bit_buf_ = (bit_buf_ << static_cast<unsigned>(count)) | (value & mask);
+        bit_len_ += count;
+        while (bit_len_ >= 8) {
+            bit_len_ -= 8;
+            const std::uint8_t byte = static_cast<std::uint8_t>((bit_buf_ >> static_cast<unsigned>(bit_len_)) & 0xFFu);
+            out_.push_back(byte);
+            if (byte == 0xFFu) {
+                out_.push_back(0x00u);
+            }
+        }
+    }
+
+    void flush() {
+        if (bit_len_ > 0) {
+            const int pad = 8 - bit_len_;
+            put_bits((1u << static_cast<unsigned>(pad)) - 1u, pad);
+        }
+    }
+
+private:
+    std::vector<std::uint8_t>& out_;
+    std::uint32_t bit_buf_ = 0;
+    int bit_len_ = 0;
+};
+
+int jpeg_bit_category(int val) noexcept {
+    int abs_v = val < 0 ? -val : val;
+    int bits = 0;
+    while (abs_v > 0) {
+        ++bits;
+        abs_v >>= 1;
+    }
+    return bits;
+}
+
+void write_be16(std::vector<std::uint8_t>& out, std::uint16_t v) {
+    out.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+}
+
+template <std::size_t N>
+void write_dht(std::vector<std::uint8_t>& out,
+               std::uint8_t tc_th,
+               const std::array<std::uint8_t, 16>& bits,
+               const std::array<std::uint8_t, N>& vals) {
+    out.push_back(0xFFu);
+    out.push_back(0xC4u);
+    write_be16(out, static_cast<std::uint16_t>(2 + 1 + 16 + N));
+    out.push_back(tc_th);
+    out.insert(out.end(), bits.begin(), bits.end());
+    out.insert(out.end(), vals.begin(), vals.end());
+}
+
+void encode_8x8_block(const std::array<double, 64>& block,
+                      const std::array<double, 64>& dct_cos,
+                      const std::array<std::uint8_t, 64>& qtable,
+                      const std::array<HuffCode, 256>& dc_huff,
+                      const std::array<HuffCode, 256>& ac_huff,
+                      int& prev_dc,
+                      JpegBitWriter& bw) {
+    // 可分离 2D 8x8 FDCT：T = C * B, D = T * C^T
+    std::array<double, 64> tmp{};
+    for (int u = 0; u < 8; ++u) {
+        for (int c = 0; c < 8; ++c) {
+            double sum = 0.0;
+            for (int r = 0; r < 8; ++r) {
+                sum += dct_cos[static_cast<std::size_t>(u * 8 + r)] * block[static_cast<std::size_t>(r * 8 + c)];
+            }
+            tmp[static_cast<std::size_t>(u * 8 + c)] = sum;
+        }
+    }
+    std::array<int, 64> qzz{};
+    for (int k = 0; k < 64; ++k) {
+        const int nat = static_cast<int>(kJpegZigZag[static_cast<std::size_t>(k)]);
+        const int u = nat / 8;
+        const int v = nat % 8;
+        double sum = 0.0;
+        for (int c = 0; c < 8; ++c) {
+            sum += tmp[static_cast<std::size_t>(u * 8 + c)] * dct_cos[static_cast<std::size_t>(v * 8 + c)];
+        }
+        const double q = static_cast<double>(qtable[static_cast<std::size_t>(nat)]);
+        qzz[static_cast<std::size_t>(k)] = static_cast<int>(std::lround(sum / q));
+    }
+
+    // DC 差分编码
+    const int dc = std::clamp(qzz[0], -2047, 2047);
+    const int diff = std::clamp(dc - prev_dc, -2047, 2047);
+    prev_dc = dc;
+    const int dc_cat = std::min(11, jpeg_bit_category(diff));
+    const HuffCode dc_code = dc_huff[static_cast<std::size_t>(dc_cat)];
+    bw.put_bits(dc_code.code, dc_code.bits);
+    if (dc_cat > 0) {
+        const std::uint32_t amp = (diff > 0)
+                                      ? static_cast<std::uint32_t>(diff)
+                                      : static_cast<std::uint32_t>(diff + ((1 << dc_cat) - 1));
+        bw.put_bits(amp, dc_cat);
+    }
+
+    // AC 游程编码
+    int last_nonzero = 63;
+    while (last_nonzero > 0 && qzz[static_cast<std::size_t>(last_nonzero)] == 0) {
+        --last_nonzero;
+    }
+    if (last_nonzero == 0) {
+        const HuffCode eob = ac_huff[0x00u];
+        bw.put_bits(eob.code, eob.bits);
+        return;
+    }
+    int zero_run = 0;
+    for (int k = 1; k <= last_nonzero; ++k) {
+        const int ac = std::clamp(qzz[static_cast<std::size_t>(k)], -1023, 1023);
+        if (ac == 0) {
+            ++zero_run;
+            if (zero_run == 16) {
+                const HuffCode zrl = ac_huff[0xF0u];
+                bw.put_bits(zrl.code, zrl.bits);
+                zero_run = 0;
+            }
+            continue;
+        }
+        const int ac_cat = std::min(10, jpeg_bit_category(ac));
+        const std::uint8_t sym = static_cast<std::uint8_t>((zero_run << 4) | ac_cat);
+        const HuffCode ac_code = ac_huff[sym];
+        bw.put_bits(ac_code.code, ac_code.bits);
+        const std::uint32_t amp = (ac > 0)
+                                      ? static_cast<std::uint32_t>(ac)
+                                      : static_cast<std::uint32_t>(ac + ((1 << ac_cat) - 1));
+        bw.put_bits(amp, ac_cat);
+        zero_run = 0;
+    }
+    if (last_nonzero < 63) {
+        const HuffCode eob = ac_huff[0x00u];
+        bw.put_bits(eob.code, eob.bits);
+    }
+}
+
+bool is_numeric_or_ratio_only(std::string_view text) {
+    if (text.empty()) return true;
+    bool has_non_digit = false;
+    for (unsigned char c : text) {
+        if (std::isdigit(c) || c == '/' || c == ':' || c == '.' || c == '%' || c == ' ' || c == '-') {
+            continue;
+        }
+        has_non_digit = true;
+        break;
+    }
+    return !has_non_digit;
+}
+
+bool contains_plain_nine_digit_uid(std::string_view text) {
+    int run = 0;
+    for (unsigned char c : text) {
+        if (std::isdigit(c)) {
+            if (++run >= 9) return true;
+        } else {
+            run = 0;
+        }
+    }
+    return false;
+}
+
+JsonValue review_crop_to_json(const AlbumReviewCrop& crop) {
+    JsonValue obj = JsonValue::object();
+    obj.set("tab", crop.tab);
+    obj.set("raw_text", crop.raw_text);
+    if (!crop.suggested_name.empty()) {
+        obj.set("suggested_name", crop.suggested_name);
+    }
+    obj.set("guessed", crop.guessed);
+    obj.set("low_confidence", crop.low_confidence);
+    obj.set("has_max", crop.has_max_badge);
+    obj.set("width", static_cast<double>(crop.width));
+    obj.set("height", static_cast<double>(crop.height));
+    obj.set("jpeg_base64", crop.jpeg_base64);
+    return obj;
+}
 
 struct AlbumMatchOutcome {
     std::string canonical_name;
@@ -257,9 +571,11 @@ void emit_album_category_done_with_telemetry(TaskContext& ctx,
 void emit_album_done_with_telemetry(
     TaskContext& ctx,
     const std::vector<std::string>& all_names,
+    const std::vector<std::string>& radiant_species,
     const std::vector<std::string>& scanned_categories,
     const std::vector<std::string>& skipped_categories,
     const std::vector<std::string>& unmatched_names,
+    const std::vector<AlbumReviewCrop>& unmatched_crops,
     bool overwrite,
     bool account_certain,
     std::string_view account_hash,
@@ -276,6 +592,22 @@ void emit_album_done_with_telemetry(
     obj.set("account_certain", account_certain);
     if (!account_hash.empty()) {
         obj.set("account_hash", std::string(account_hash));
+    }
+
+    JsonValue radiant_arr = JsonValue::array();
+    for (const auto& r : radiant_species) {
+        radiant_arr.push_back(r);
+    }
+    obj.set("radiant_species", std::move(radiant_arr));
+
+    JsonValue crops_arr = JsonValue::array();
+    for (const auto& crop : unmatched_crops) {
+        if (!crop.jpeg_base64.empty()) {
+            crops_arr.push_back(review_crop_to_json(crop));
+        }
+    }
+    if (!crops_arr.as_array().empty()) {
+        obj.set("unmatched_crops", std::move(crops_arr));
     }
 
     bool any_guessed = false;
@@ -308,6 +640,16 @@ void emit_album_done_with_telemetry(
             names_arr.push_back(n);
         }
         tab_json.set("names", std::move(names_arr));
+        JsonValue tab_radiant_arr = JsonValue::array();
+        for (const auto& rn : t.radiant_names) {
+            tab_radiant_arr.push_back(rn);
+        }
+        if (!tab_radiant_arr.as_array().empty()) {
+            tab_json.set("radiant_species", std::move(tab_radiant_arr));
+        }
+        if (!t.unmatched_crops.empty()) {
+            tab_json.set("unmatched_crop_count", static_cast<double>(t.unmatched_crops.size()));
+        }
         tabs_obj.set(cat, std::move(tab_json));
     }
     obj.set("guessed", any_guessed);
@@ -878,6 +1220,468 @@ bool scan_extended_major_category(TaskContext& ctx,
 
 }  // namespace
 
+bool is_album_creature_radiant_max(const ImageView& frame_bgr,
+                                   const Rect& text_box,
+                                   const CoordMapper& mapper) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || text_box.empty()) {
+        return false;
+    }
+    const double s = mapper.scale();
+    const int cx = text_box.x + text_box.w / 2;
+    const int half_w = std::max(36, static_cast<int>(std::lround(58.0 * s)));
+    // 顶部橙色标题栏覆盖 y < 106*s，采样窗口严禁越界串色
+    const int header_floor_y = std::clamp(static_cast<int>(std::lround(106.0 * s)), 0, frame_bgr.height() - 1);
+    const int raw_y0 = text_box.y - static_cast<int>(std::lround(44.0 * s));
+    const int y0 = std::clamp(std::max(raw_y0, header_floor_y), 0, frame_bgr.height() - 1);
+    const int raw_y1 = text_box.y - static_cast<int>(std::lround(3.0 * s));
+    const int y1 = std::clamp(raw_y1, y0, frame_bgr.height());
+    const int x0 = std::clamp(cx - half_w, 0, frame_bgr.width() - 1);
+    const int x1 = std::clamp(cx + half_w, x0 + 1, frame_bgr.width());
+    const int rw = x1 - x0;
+    const int rh = y1 - y0;
+    if (rw < 24 || rh < 10) {
+        return false;
+    }
+
+    Image brown_mask(rw, rh, PixelFormat::Gray8, 0);
+    Image gold_mask(rw, rh, PixelFormat::Gray8, 0);
+    int brown_total = 0;
+
+    for (int y = 0; y < rh; ++y) {
+        for (int x = 0; x < rw; ++x) {
+            const auto* p = frame_bgr.ptr(x0 + x, y0 + y);
+            const std::uint8_t b = p[0];
+            const std::uint8_t g = p[1];
+            const std::uint8_t r = p[2];
+            std::uint8_t h = 0;
+            std::uint8_t sat = 0;
+            std::uint8_t val = 0;
+            bgr_to_hsv_pixel(b, g, r, h, sat, val);
+
+            // 棕色笔刷：暖棕暗色调（排除高亮金色底盘 V>155 与灰白背景 S<55）
+            if (h >= 4 && h <= 28 && sat >= 55 && val >= 28 && val <= 150 &&
+                r > g && static_cast<int>(r) >= static_cast<int>(b) + 18) {
+                brown_mask.row(y)[x] = 255;
+                ++brown_total;
+            }
+            // 金字 MAX：高亮饱和金黄色
+            if (h >= 14 && h <= 34 && sat >= 95 && val >= 165 &&
+                r >= 180 && g >= 135 && static_cast<int>(r) >= static_cast<int>(b) + 55) {
+                gold_mask.row(y)[x] = 255;
+            }
+        }
+    }
+
+    if (brown_total < std::max(24, (rw * rh) / 25)) {
+        return false;
+    }
+
+    // 仅由棕色笔刷本身连通桥接形成候选笔刷条（绝不与金字合并，防止金色底盘连通渗入）
+    const Image kernel = make_rect_kernel(5, 3);
+    const Image bridged = dilate_binary(brown_mask.view(), kernel.view(), 1);
+    const auto comps = connected_components(bridged.view());
+
+    const int min_brush_w = std::max(18, static_cast<int>(std::lround(24.0 * s)));
+    const int min_brush_h = std::max(6, static_cast<int>(std::lround(8.0 * s)));
+    Rect best_rect{};
+    int best_brown_in_rect = 0;
+    for (const auto& c : comps) {
+        if (c.w < min_brush_w || c.h < min_brush_h) continue;
+        if (static_cast<double>(c.w) < static_cast<double>(c.h) * 1.35) continue;
+        const Rect candidate = Rect{c.x, c.y, c.w, c.h}.clamped(rw, rh);
+        if (candidate.empty()) continue;
+        const int brown_in = count_nonzero(brown_mask.view(), candidate);
+        if (brown_in < std::max(20, (candidate.w * candidate.h) / 6)) continue;
+        if (brown_in > best_brown_in_rect) {
+            best_brown_in_rect = brown_in;
+            best_rect = candidate;
+        }
+    }
+    if (best_rect.empty()) {
+        return false;
+    }
+
+    // 计算棕色笔刷逐行左右边界与逐列上下边界，仅统计严格被棕色笔刷包围的内部金字像素
+    const int bx0 = best_rect.x;
+    const int by0 = best_rect.y;
+    const int bw = best_rect.w;
+    const int bh = best_rect.h;
+
+    std::vector<int> row_left(static_cast<std::size_t>(bh), -1);
+    std::vector<int> row_right(static_cast<std::size_t>(bh), -1);
+    std::vector<int> col_top(static_cast<std::size_t>(bw), -1);
+    std::vector<int> col_bot(static_cast<std::size_t>(bw), -1);
+
+    for (int ry = 0; ry < bh; ++ry) {
+        const auto* brow = brown_mask.row(by0 + ry);
+        for (int rx = 0; rx < bw; ++rx) {
+            if (brow[bx0 + rx] != 0) {
+                if (row_left[static_cast<std::size_t>(ry)] < 0) {
+                    row_left[static_cast<std::size_t>(ry)] = rx;
+                }
+                row_right[static_cast<std::size_t>(ry)] = rx;
+                if (col_top[static_cast<std::size_t>(rx)] < 0) {
+                    col_top[static_cast<std::size_t>(rx)] = ry;
+                }
+                col_bot[static_cast<std::size_t>(rx)] = ry;
+            }
+        }
+    }
+
+    int enclosed_area = 0;
+    int enclosed_gold = 0;
+    int gx0 = bw;
+    int gx1 = -1;
+    int gy0 = bh;
+    int gy1 = -1;
+    Image enclosed_gold_mask(bw, bh, PixelFormat::Gray8, 0);
+
+    for (int ry = 0; ry < bh; ++ry) {
+        const int rl = row_left[static_cast<std::size_t>(ry)];
+        const int rr = row_right[static_cast<std::size_t>(ry)];
+        if (rl < 0 || rr - rl < 6) continue;
+        const auto* grow = gold_mask.row(by0 + ry);
+        for (int rx = rl + 1; rx < rr; ++rx) {
+            const int ct = col_top[static_cast<std::size_t>(rx)];
+            const int cb = col_bot[static_cast<std::size_t>(rx)];
+            if (ct < 0 || ry < ct || ry > cb) continue;
+            ++enclosed_area;
+            if (grow[bx0 + rx] != 0) {
+                ++enclosed_gold;
+                enclosed_gold_mask.row(ry)[rx] = 255;
+                gx0 = std::min(gx0, rx);
+                gx1 = std::max(gx1, rx);
+                gy0 = std::min(gy0, ry);
+                gy1 = std::max(gy1, ry);
+            }
+        }
+    }
+
+    const int min_gold_px = std::max(12, static_cast<int>(std::lround(14.0 * s * s)));
+    if (enclosed_area < 30 || enclosed_gold < min_gold_px || gx1 < gx0 || gy1 < gy0) {
+        return false;
+    }
+
+    const double gold_ratio = static_cast<double>(enclosed_gold) / static_cast<double>(enclosed_area);
+    if (gold_ratio < 0.06 || gold_ratio > 0.78) {
+        return false;
+    }
+
+    const int gw = gx1 - gx0 + 1;
+    const int gh = gy1 - gy0 + 1;
+    const int min_gw = std::max(10, static_cast<int>(std::lround(14.0 * s)));
+    const int min_gh = std::max(4, static_cast<int>(std::lround(5.0 * s)));
+    if (gw < min_gw || gh < min_gh) {
+        return false;
+    }
+    if (static_cast<double>(gw) < static_cast<double>(gh) * 1.15) {
+        return false;
+    }
+
+    int active_cols = 0;
+    int brown_inside_glyph_box = 0;
+    for (int rx = gx0; rx <= gx1; ++rx) {
+        bool col_has_gold = false;
+        for (int ry = gy0; ry <= gy1; ++ry) {
+            if (enclosed_gold_mask.row(ry)[rx] != 0) {
+                col_has_gold = true;
+            }
+            if (brown_mask.row(by0 + ry)[bx0 + rx] != 0) {
+                ++brown_inside_glyph_box;
+            }
+        }
+        if (col_has_gold) ++active_cols;
+    }
+    if (static_cast<double>(active_cols) / static_cast<double>(gw) < 0.45) {
+        return false;
+    }
+
+    // 区分多字母字形 MAX 与实心金色横条：字形包围盒内必有棕色镂空间隙或多连通笔画
+    const auto gold_comps = connected_components(enclosed_gold_mask.view());
+    const bool has_letter_gaps = brown_inside_glyph_box >= std::max(4, (gw * gh) / 8);
+    if (gold_comps.size() < 2 && !has_letter_gaps) {
+        return false;
+    }
+    return true;
+}
+
+bool validate_album_jpeg_bytes(const std::vector<std::uint8_t>& bytes) noexcept {
+    if (bytes.size() < 16u || bytes.size() > kAlbumCropMaxBytes) {
+        return false;
+    }
+    if (bytes[0] != 0xFFu || bytes[1] != 0xD8u || bytes[2] != 0xFFu) {
+        return false;
+    }
+    if (bytes[bytes.size() - 2] != 0xFFu || bytes[bytes.size() - 1] != 0xD9u) {
+        return false;
+    }
+    return true;
+}
+
+std::vector<std::uint8_t> encode_bgr_to_baseline_jpeg(const ImageView& bgr, int quality) {
+    if (bgr.empty() || bgr.channels() < 3 || bgr.width() <= 0 || bgr.height() <= 0 ||
+        bgr.width() > 65535 || bgr.height() > 65535) {
+        return {};
+    }
+    const int q = std::clamp(quality, 20, 95);
+    const int scale = (q < 50) ? (5000 / q) : (200 - 2 * q);
+
+    std::array<std::uint8_t, 64> q_luma{};
+    std::array<std::uint8_t, 64> q_chroma{};
+    for (std::size_t i = 0; i < 64; ++i) {
+        const int yv = (static_cast<int>(kStdLumaQuant[i]) * scale + 50) / 100;
+        const int cv = (static_cast<int>(kStdChromaQuant[i]) * scale + 50) / 100;
+        q_luma[i] = static_cast<std::uint8_t>(std::clamp(yv, 1, 255));
+        q_chroma[i] = static_cast<std::uint8_t>(std::clamp(cv, 1, 255));
+    }
+
+    // 预计算 8x8 正交 DCT 基矩阵 C[u][x] = alpha(u) * 0.5 * cos((2x+1)*u*pi/16)
+    std::array<double, 64> dct_cos{};
+    for (int u = 0; u < 8; ++u) {
+        const double alpha = (u == 0) ? (1.0 / std::sqrt(2.0)) : 1.0;
+        for (int x = 0; x < 8; ++x) {
+            dct_cos[static_cast<std::size_t>(u * 8 + x)] =
+                0.5 * alpha * std::cos(((2.0 * static_cast<double>(x) + 1.0) * static_cast<double>(u) * kPi) / 16.0);
+        }
+    }
+
+    const auto dc_y_huff = build_huff_table(kDcLumaBits, kDcLumaVals);
+    const auto ac_y_huff = build_huff_table(kAcLumaBits, kAcLumaVals);
+    const auto dc_c_huff = build_huff_table(kDcChromaBits, kDcChromaVals);
+    const auto ac_c_huff = build_huff_table(kAcChromaBits, kAcChromaVals);
+
+    std::vector<std::uint8_t> out;
+    out.reserve(4096);
+
+    // SOI
+    out.push_back(0xFFu);
+    out.push_back(0xD8u);
+
+    // APP0 (JFIF 1.01)
+    static constexpr std::array<std::uint8_t, 18> kApp0 = {
+        0xFFu, 0xE0u, 0x00u, 0x10u, 'J', 'F', 'I', 'F', 0x00u,
+        0x01u, 0x01u, 0x00u, 0x00u, 0x01u, 0x00u, 0x01u, 0x00u, 0x00u,
+    };
+    out.insert(out.end(), kApp0.begin(), kApp0.end());
+
+    // DQT (Luma ID=0, Chroma ID=1，按 Zig-Zag 顺序写入)
+    auto emit_dqt = [&](std::uint8_t id, const std::array<std::uint8_t, 64>& qtab) {
+        out.push_back(0xFFu);
+        out.push_back(0xDBu);
+        write_be16(out, 67u);
+        out.push_back(id);
+        for (std::size_t k = 0; k < 64; ++k) {
+            out.push_back(qtab[kJpegZigZag[k]]);
+        }
+    };
+    emit_dqt(0x00u, q_luma);
+    emit_dqt(0x01u, q_chroma);
+
+    // SOF0 (Baseline 4:4:4 YCbCr)
+    out.push_back(0xFFu);
+    out.push_back(0xC0u);
+    write_be16(out, 17u);
+    out.push_back(8u);
+    write_be16(out, static_cast<std::uint16_t>(bgr.height()));
+    write_be16(out, static_cast<std::uint16_t>(bgr.width()));
+    out.push_back(3u);
+    out.push_back(1u);
+    out.push_back(0x11u);
+    out.push_back(0u);
+    out.push_back(2u);
+    out.push_back(0x11u);
+    out.push_back(1u);
+    out.push_back(3u);
+    out.push_back(0x11u);
+    out.push_back(1u);
+
+    // DHT
+    write_dht(out, 0x00u, kDcLumaBits, kDcLumaVals);
+    write_dht(out, 0x10u, kAcLumaBits, kAcLumaVals);
+    write_dht(out, 0x01u, kDcChromaBits, kDcChromaVals);
+    write_dht(out, 0x11u, kAcChromaBits, kAcChromaVals);
+
+    // SOS
+    out.push_back(0xFFu);
+    out.push_back(0xDAu);
+    write_be16(out, 12u);
+    out.push_back(3u);
+    out.push_back(1u);
+    out.push_back(0x00u);
+    out.push_back(2u);
+    out.push_back(0x11u);
+    out.push_back(3u);
+    out.push_back(0x11u);
+    out.push_back(0u);
+    out.push_back(63u);
+    out.push_back(0u);
+
+    JpegBitWriter bw(out);
+    int prev_y = 0;
+    int prev_cb = 0;
+    int prev_cr = 0;
+    std::array<double, 64> blk_y{};
+    std::array<double, 64> blk_cb{};
+    std::array<double, 64> blk_cr{};
+
+    const int w = bgr.width();
+    const int h = bgr.height();
+    for (int my = 0; my < h; my += 8) {
+        for (int mx = 0; mx < w; mx += 8) {
+            for (int dy = 0; dy < 8; ++dy) {
+                const int sy = std::min(my + dy, h - 1);
+                for (int dx = 0; dx < 8; ++dx) {
+                    const int sx = std::min(mx + dx, w - 1);
+                    const auto* p = bgr.ptr(sx, sy);
+                    const double b = static_cast<double>(p[0]);
+                    const double g = static_cast<double>(p[1]);
+                    const double r = static_cast<double>(p[2]);
+                    const std::size_t idx = static_cast<std::size_t>(dy * 8 + dx);
+                    blk_y[idx] = (0.299 * r + 0.587 * g + 0.114 * b) - 128.0;
+                    blk_cb[idx] = -0.168736 * r - 0.331264 * g + 0.5 * b;
+                    blk_cr[idx] = 0.5 * r - 0.418688 * g - 0.081312 * b;
+                }
+            }
+            encode_8x8_block(blk_y, dct_cos, q_luma, dc_y_huff, ac_y_huff, prev_y, bw);
+            encode_8x8_block(blk_cb, dct_cos, q_chroma, dc_c_huff, ac_c_huff, prev_cb, bw);
+            encode_8x8_block(blk_cr, dct_cos, q_chroma, dc_c_huff, ac_c_huff, prev_cr, bw);
+        }
+    }
+    bw.flush();
+
+    // EOI
+    out.push_back(0xFFu);
+    out.push_back(0xD9u);
+    return out;
+}
+
+std::string base64_encode_bytes(const std::uint8_t* data, std::size_t len) {
+    if (data == nullptr || len == 0) return {};
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((len + 2u) / 3u) * 4u);
+    std::size_t i = 0;
+    while (i + 3u <= len) {
+        const std::uint32_t triple = (static_cast<std::uint32_t>(data[i]) << 16u) |
+                                     (static_cast<std::uint32_t>(data[i + 1u]) << 8u) |
+                                     static_cast<std::uint32_t>(data[i + 2u]);
+        out.push_back(kAlphabet[(triple >> 18u) & 0x3Fu]);
+        out.push_back(kAlphabet[(triple >> 12u) & 0x3Fu]);
+        out.push_back(kAlphabet[(triple >> 6u) & 0x3Fu]);
+        out.push_back(kAlphabet[triple & 0x3Fu]);
+        i += 3u;
+    }
+    const std::size_t rem = len - i;
+    if (rem == 1u) {
+        const std::uint32_t v = static_cast<std::uint32_t>(data[i]) << 16u;
+        out.push_back(kAlphabet[(v >> 18u) & 0x3Fu]);
+        out.push_back(kAlphabet[(v >> 12u) & 0x3Fu]);
+        out.push_back('=');
+        out.push_back('=');
+    } else if (rem == 2u) {
+        const std::uint32_t v = (static_cast<std::uint32_t>(data[i]) << 16u) |
+                                (static_cast<std::uint32_t>(data[i + 1u]) << 8u);
+        out.push_back(kAlphabet[(v >> 18u) & 0x3Fu]);
+        out.push_back(kAlphabet[(v >> 12u) & 0x3Fu]);
+        out.push_back(kAlphabet[(v >> 6u) & 0x3Fu]);
+        out.push_back('=');
+    }
+    return out;
+}
+
+std::optional<AlbumReviewCrop> build_album_review_crop(const ImageView& frame_bgr,
+                                                       const Rect& text_box,
+                                                       const CoordMapper& mapper,
+                                                       std::string_view tab,
+                                                       std::string_view raw_text,
+                                                       std::string_view suggested_name,
+                                                       bool guessed,
+                                                       bool low_confidence,
+                                                       bool has_max_badge) {
+    if (frame_bgr.empty() || frame_bgr.channels() < 3 || text_box.empty() || raw_text.empty()) {
+        return std::nullopt;
+    }
+    if (contains_plain_nine_digit_uid(raw_text)) {
+        return std::nullopt;
+    }
+
+    const double s = mapper.scale();
+    const Rect grid_roi = album_grid_ocr_roi(mapper).clamped(frame_bgr.width(), frame_bgr.height());
+    if (grid_roi.empty()) {
+        return std::nullopt;
+    }
+
+    // 严禁保存整屏截图与触碰右下角 UID 区：单格裁剪框严格限定在网格内部且宽高受单格比例约束
+    const int cx = text_box.x + text_box.w / 2;
+    const int min_half_w = std::max(40, static_cast<int>(std::lround(52.0 * s)));
+    const int max_half_w = std::max(min_half_w, static_cast<int>(std::lround(96.0 * s)));
+    const int half_w = std::clamp(std::max(text_box.w / 2 + static_cast<int>(std::lround(22.0 * s)),
+                                           static_cast<int>(std::lround(74.0 * s))),
+                                  min_half_w, max_half_w);
+
+    const int raw_x0 = cx - half_w;
+    const int raw_x1 = cx + half_w;
+    const int raw_y0 = text_box.y - static_cast<int>(std::lround(138.0 * s));
+    const int raw_y1 = text_box.bottom() + static_cast<int>(std::lround(10.0 * s));
+
+    const int x0 = std::clamp(raw_x0, grid_roi.x, grid_roi.right() - 1);
+    const int x1 = std::clamp(raw_x1, x0 + 1, grid_roi.right());
+    const int y0 = std::clamp(raw_y0, grid_roi.y, grid_roi.bottom() - 1);
+    const int y1 = std::clamp(raw_y1, y0 + 1, grid_roi.bottom());
+
+    int cw = x1 - x0;
+    int ch = y1 - y0;
+    if (cw < 16 || ch < 16) {
+        return std::nullopt;
+    }
+    // 兜底防异常大框：单格裁剪绝不超过整帧 1/3 宽或 1/2 高
+    cw = std::min(cw, std::max(16, frame_bgr.width() / 3));
+    ch = std::min(ch, std::max(16, frame_bgr.height() / 2));
+
+    const Rect crop_rect = Rect{x0, y0, cw, ch}.clamped(frame_bgr.width(), frame_bgr.height());
+    if (crop_rect.w < 16 || crop_rect.h < 16) {
+        return std::nullopt;
+    }
+
+    Image cell = Image::from_view(frame_bgr.subview(crop_rect));
+    if (cell.channels() != 3) {
+        cell = to_bgr24(cell.view());
+    }
+    if (cell.empty()) {
+        return std::nullopt;
+    }
+
+    if (cell.width() > kAlbumCropMaxDim || cell.height() > kAlbumCropMaxDim) {
+        const double ratio = std::min(
+            static_cast<double>(kAlbumCropMaxDim) / static_cast<double>(cell.width()),
+            static_cast<double>(kAlbumCropMaxDim) / static_cast<double>(cell.height()));
+        const int dst_w = std::clamp(static_cast<int>(std::lround(cell.width() * ratio)), 16, kAlbumCropMaxDim);
+        const int dst_h = std::clamp(static_cast<int>(std::lround(cell.height() * ratio)), 16, kAlbumCropMaxDim);
+        cell = resize(cell.view(), dst_w, dst_h, InterpMode::Area);
+    }
+
+    std::vector<std::uint8_t> jpeg = encode_bgr_to_baseline_jpeg(cell.view(), /*quality=*/68);
+    if (!validate_album_jpeg_bytes(jpeg)) {
+        jpeg = encode_bgr_to_baseline_jpeg(cell.view(), /*quality=*/48);
+    }
+    if (!validate_album_jpeg_bytes(jpeg)) {
+        return std::nullopt;
+    }
+
+    AlbumReviewCrop out{};
+    out.tab = std::string(tab);
+    out.raw_text = std::string(raw_text);
+    out.suggested_name = std::string(suggested_name);
+    out.guessed = guessed;
+    out.low_confidence = low_confidence;
+    out.has_max_badge = has_max_badge;
+    out.width = cell.width();
+    out.height = cell.height();
+    out.jpeg_base64 = base64_encode_bytes(jpeg.data(), jpeg.size());
+    return out;
+}
+
 AlbumSyncResult run_album_sync(TaskContext& ctx,
                                const AlbumSyncConfig& cfg,
                                const HarvestCatalog* injected_catalog) {
@@ -899,6 +1703,7 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
 
     int current_speed = std::clamp(cfg.speed, 0, 3);
     std::unordered_set<std::string> seen_names;
+    std::unordered_set<std::string> seen_radiant_names;
     bool skipping_resume = !cfg.resume_category.empty();
     std::string active_major;
     std::vector<std::string> scanned_creature_cats;
@@ -982,6 +1787,8 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
         tab_tel.count = tab_header.collected;
         tab_tel.total = tab_header.total;
         std::unordered_set<std::string> tab_seen_names;
+        std::unordered_set<std::string> tab_seen_radiant;
+        std::unordered_set<std::string> tab_seen_crop_keys;
 
         scroll_category_to_top(ctx, ap);
 
@@ -1026,30 +1833,89 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
             std::vector<std::string> page_names;
             const bool should_record = !(cat == cfg.resume_category && page < cfg.resume_page);
             if (should_record) {
+                auto maybe_record_crop = [&](const OcrHit& hit,
+                                             std::string_view raw_label,
+                                             std::string_view suggested,
+                                             bool guessed_flag,
+                                             bool low_conf_flag,
+                                             bool has_max) {
+                    if (tab_tel.unmatched_crops.size() >= kAlbumMaxCropsPerTab) return;
+                    if (hit.box.empty() || raw_label.empty()) return;
+                    const std::string norm_check = fold_trad_to_simp_cjk(
+                        HarvestCatalog::normalize_lookup_text(raw_label));
+                    if (norm_check.empty() || is_album_ui_stopword(norm_check) ||
+                        is_numeric_or_ratio_only(raw_label)) {
+                        return;
+                    }
+                    const std::string dedup_key = std::string(raw_label) + (has_max ? "#1" : "#0");
+                    if (!tab_seen_crop_keys.insert(dedup_key).second) return;
+                    if (auto crop = build_album_review_crop(
+                            fv, hit.box, *ctx.mapper, cat, raw_label, suggested,
+                            guessed_flag, low_conf_flag, has_max);
+                        crop.has_value()) {
+                        tab_tel.unmatched_crops.push_back(*crop);
+                        res.unmatched_crops.push_back(std::move(*crop));
+                    }
+                };
+
                 for (const auto& h : hits) {
-                    if (h.text.empty() || h.score < ap.min_name_ocr_score) continue;
+                    if (h.text.empty() || h.score < kLowConfidenceCropMinScore) continue;
                     const std::string normalized = normalize_album_ocr_name(h.text, cat);
+                    const bool has_max = cfg.check_radiant && !h.box.empty() &&
+                                         is_album_creature_radiant_max(fv, h.box, *ctx.mapper);
+                    const bool low_conf = (h.score < ap.min_name_ocr_score);
+
+                    if (low_conf) {
+                        std::string suggested;
+                        if (catalog != nullptr && !catalog->empty()) {
+                            suggested = resolve_album_species_with_guess(*catalog, h.text, normalized, cat).canonical_name;
+                        }
+                        if (!normalized.empty()) {
+                            maybe_record_crop(h, h.text, suggested, /*guessed_flag=*/false,
+                                              /*low_conf_flag=*/true, has_max);
+                        }
+                        continue;
+                    }
+
                     std::string resolved;
+                    bool was_guessed = false;
                     if (catalog != nullptr && !catalog->empty()) {
                         const auto matched = resolve_album_species_with_guess(*catalog, h.text, normalized, cat);
                         if (!matched.canonical_name.empty()) {
                             if (matched.guessed) {
                                 tab_tel.guessed = true;
+                                was_guessed = true;
                             }
                             resolved = matched.canonical_name;
                         } else if (!normalized.empty()) {
                             res.unmatched_names.push_back(normalized);
+                            maybe_record_crop(h, h.text, {}, /*guessed_flag=*/false,
+                                              /*low_conf_flag=*/(h.score < kLowConfidenceCropMaxScore), has_max);
                         }
                     } else {
                         resolved = normalized;
                     }
                     if (!resolved.empty()) {
+                        if (was_guessed) {
+                            maybe_record_crop(h, h.text, resolved, /*guessed_flag=*/true,
+                                              /*low_conf_flag=*/(h.score < kLowConfidenceCropMaxScore), has_max);
+                        }
                         if (tab_seen_names.insert(resolved).second) {
                             tab_tel.names.push_back(resolved);
                         }
                         if (seen_names.insert(resolved).second) {
                             page_names.push_back(resolved);
                             res.collected_names.push_back(resolved);
+                        }
+                        // 对齐上游 PR #1917：仅在精确匹配且检测到棕色笔刷金字 MAX 时自动补记焕彩；
+                        // 疑似误读（guessed=true）走原图复核确认链路，避免误标焕彩。
+                        if (has_max && !was_guessed) {
+                            if (tab_seen_radiant.insert(resolved).second) {
+                                tab_tel.radiant_names.push_back(resolved);
+                            }
+                            if (seen_radiant_names.insert(resolved).second) {
+                                res.radiant_species.push_back(resolved);
+                            }
                         }
                     }
                 }
@@ -1088,8 +1954,10 @@ AlbumSyncResult run_album_sync(TaskContext& ctx,
     res.account_certain = uid_tracker.certain();
     if (!res.stopped) {
         if (!scanned_creature_cats.empty() || !res.collected_names.empty() || !res.skipped_categories.empty()) {
-            emit_album_done_with_telemetry(ctx, res.collected_names, scanned_creature_cats, res.skipped_categories,
-                                           res.unmatched_names, cfg.overwrite, res.account_certain,
+            emit_album_done_with_telemetry(ctx, res.collected_names, res.radiant_species,
+                                           scanned_creature_cats, res.skipped_categories,
+                                           res.unmatched_names, res.unmatched_crops,
+                                           cfg.overwrite, res.account_certain,
                                            uid_tracker.account_hash(), res.tab_telemetry);
         }
         // 与万象收藏领奖任务保持一致：扫描完成后依次退出大类子页 -> 万象收藏主桌 -> 手机菜单 -> 大世界 HUD。

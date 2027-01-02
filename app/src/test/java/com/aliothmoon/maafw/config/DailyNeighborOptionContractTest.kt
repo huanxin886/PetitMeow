@@ -93,6 +93,9 @@ class DailyNeighborOptionContractTest {
                 "DailyNeighbor_GiftCategory",
                 "DailyNeighbor_GiftItems",
                 "DailyNeighbor_NavTimeout",
+                "DailyNeighbor_AcceptRequests",
+                "DailyNeighbor_UseSpecialAbility",
+                "DailyNeighbor_InviteCompanion",
             ),
             task.optionNames,
         )

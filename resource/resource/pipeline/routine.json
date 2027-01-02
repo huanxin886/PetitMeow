@@ -899,9 +899,25 @@
       "prefer_favorite_gift": true,
       "gift_category": "auto",
       "gift_items": "",
-      "nav_timeout_s": 60
+      "nav_timeout_s": 60,
+      "accept_requests": false,
+      "use_special_ability": false,
+      "invite_companion": false
     },
     "timeout": 3600000
+  },
+
+  "PetitNeighborPreferenceScan": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitNeighborPreferenceScan",
+    "custom_action_param": {
+      "max_neighbors": 16,
+      "timeout_s": 120,
+      "auto_open_starbay": true,
+      "close_after_scan": true
+    },
+    "timeout": 600000
   },
 
   "PetitBackpackScan": {
@@ -912,6 +928,17 @@
       "tabs": [],
       "enable_card_ocr_fallback": true,
       "auto_open_backpack": false
+    },
+    "timeout": 1800000
+  },
+
+  "PetitFurnitureDyeing": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitFurnitureDyeing",
+    "custom_action_param": {
+      "rounds": 5,
+      "max_duration_s": 900
     },
     "timeout": 1800000
   },

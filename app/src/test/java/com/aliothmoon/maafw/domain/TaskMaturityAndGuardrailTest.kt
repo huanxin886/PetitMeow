@@ -162,21 +162,21 @@ class TaskMaturityAndGuardrailTest {
         )
 
         val def = ready.definition
-        assertEquals(57, def.tasks.size)
+        assertEquals(60, def.tasks.size)
         assertEquals(8, def.groups.size)
         assertEquals(
             listOf("game_control", "routine", "periodic", "gathering", "crafting", "mapping", "assist", "developer"),
             def.groups.map { it.name },
         )
         assertTrue(
-            "Expected top-level description to mention 57 tasks, got: ${def.metadata.description}",
-            def.metadata.description.orEmpty().contains("57"),
+            "Expected top-level description to mention 60 tasks, got: ${def.metadata.description}",
+            def.metadata.description.orEmpty().contains("60"),
         )
 
         val counts = countTaskMaturities(def.tasks.map { it.maturity })
-        assertEquals(57, counts.total)
+        assertEquals(60, counts.total)
         assertEquals(27, counts.stable)
-        assertEquals(20, counts.newCount)
+        assertEquals(23, counts.newCount)
         assertEquals(10, counts.experimental)
 
         val expectedNew = setOf(
@@ -185,11 +185,14 @@ class TaskMaturityAndGuardrailTest {
             "PetitOpenMeteors",
             "PetitDailyFriendChat",
             "PetitDailyNeighbor",
+            "PetitNeighborPreferenceScan",
             "PetitBackpackScan",
+            "PetitFurnitureDyeing",
             "PetitValueCook",
             "PetitCraftQueue",
             "PetitShopItemScan",
             "PetitGlenSellDailyFish",
+            "PetitGlenSellDishes",
             "PetitStaminaResupply",
             "PetitCoastalPickup",
             "PetitCustomSequence",
@@ -226,7 +229,7 @@ class TaskMaturityAndGuardrailTest {
             grp.name to def.tasks.filter { grp.name in it.groups }.map { it.name }.toSet()
         }
         assertEquals(setOf("PetitStartApp", "PetitStopApp"), tasksByGroup["game_control"])
-        assertEquals(17, tasksByGroup.getValue("routine").size)
+        assertEquals(20, tasksByGroup.getValue("routine").size)
         assertEquals(
             setOf(
                 "PetitFixedFishing",
@@ -559,8 +562,14 @@ class TaskMaturityAndGuardrailTest {
         val byName = tasksArr.associate { it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject }
 
         // developer 组隐藏 7 项 PetitExt* 实验任务，维持 PetitInspectUI 与新增业务任务显式公开暴露策略
-        assertEquals(50, byName.size)
+        assertEquals(53, byName.size)
         assertTrue("PetitBackpackScan must be exposed", "PetitBackpackScan" in byName)
+        assertTrue("PetitFurnitureDyeing must be exposed", "PetitFurnitureDyeing" in byName)
+        assertEquals("new", byName.getValue("PetitFurnitureDyeing").getValue("maturity").jsonPrimitive.content)
+        assertTrue("PetitGlenSellDishes must be exposed", "PetitGlenSellDishes" in byName)
+        assertEquals("new", byName.getValue("PetitGlenSellDishes").getValue("maturity").jsonPrimitive.content)
+        assertTrue("PetitNeighborPreferenceScan must be exposed", "PetitNeighborPreferenceScan" in byName)
+        assertEquals("new", byName.getValue("PetitNeighborPreferenceScan").getValue("maturity").jsonPrimitive.content)
         assertTrue("PetitShopItemScan must be exposed", "PetitShopItemScan" in byName)
         assertEquals("new", byName.getValue("PetitShopItemScan").getValue("maturity").jsonPrimitive.content)
         assertTrue("PetitValueCook must be exposed", "PetitValueCook" in byName)
