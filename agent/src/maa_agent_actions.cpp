@@ -12,6 +12,7 @@
 #include "petit/coastal/coastal_micro_runner.hpp"
 #include "petit/common/text/ascii_str.hpp"
 #include "petit/cooking_plan_runner.hpp"
+#include "petit/cooking_scan_explore.hpp"
 #include "petit/cooking_task.hpp"
 #include "petit/craft_queue.hpp"
 #include "petit/flower_placement.hpp"
@@ -305,6 +306,21 @@ DEFINE_ACTION(act_value_cook, "PetitValueCook", true, {
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
+DEFINE_ACTION(act_cooking_inventory_scan, "PetitCookingInventoryScan", true, {
+    const auto r = petit::run_cooking_inventory_scan(ctx, petit::CookingInventoryScanConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_cooking_recipe_scan, "PetitCookingRecipeScan", true, {
+    const auto r = petit::run_cooking_recipe_scan(ctx, petit::CookingRecipeScanConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
+DEFINE_ACTION(act_recipe_explore, "PetitRecipeExplore", true, {
+    const auto r = petit::run_recipe_explore(ctx, petit::RecipeExploreConfig::from_json(p));
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_assist_crafting, "PetitAssistCrafting", true, {
     const auto r = petit::run_assist_crafting(ctx, petit::AssistCraftingConfig::from_json(p));
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
@@ -588,6 +604,9 @@ const ActionReg kActions[] = {
     {"PetitExplorationAssist", act_exploration_assist},
     {"PetitAutoCooking", act_auto_cooking},
     {"PetitValueCook", act_value_cook},
+    {"PetitCookingInventoryScan", act_cooking_inventory_scan},
+    {"PetitCookingRecipeScan", act_cooking_recipe_scan},
+    {"PetitRecipeExplore", act_recipe_explore},
     {"PetitAssistCrafting", act_assist_crafting},
     {"PetitCraftQueue", act_craft_queue},
     {"PetitShopBulkBuy", act_shop_bulk_buy},

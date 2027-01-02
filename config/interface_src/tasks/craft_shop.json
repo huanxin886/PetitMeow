@@ -53,6 +53,59 @@
     ]
   },
   {
+    "name": "PetitCookingInventoryScan",
+    "entry": "PetitCookingInventoryScan",
+    "label": "扫描料理库存",
+    "description": "在灶台自由烹饪食材列表页只读翻页扫描食材星级与堆叠数量，自动同步至菜谱工作台库存（未识别槽位保留原记录并标为待核实，绝不点击开始烹饪或消耗食材）。",
+    "group": [
+      "crafting"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": []
+  },
+  {
+    "name": "PetitCookingRecipeScan",
+    "entry": "PetitCookingRecipeScan",
+    "label": "扫描料理菜谱",
+    "description": "在灶台菜谱目录页只读遍历 4 类菜谱页签，同步烹饪等级、已解锁菜谱、熟练度与待掌握状态至菜谱工作台（严禁修改图鉴收集标记，绝不点击烹饪或探索）。",
+    "group": [
+      "crafting"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": []
+  },
+  {
+    "name": "PetitRecipeExplore",
+    "entry": "PetitRecipeExplore",
+    "label": "独立菜谱探索",
+    "description": "支持仅配方提示（零消耗）、探索当前菜谱、批量探索待掌握与全目录扫描探索 4 种模式；全程受品质上限、保留件数与螃蟹护栏保护，炫彩生物与未知弹窗永久自动取消。",
+    "group": [
+      "crafting"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "RecipeExplore_Mode",
+      "RecipeExplore_MaxQuality",
+      "RecipeExplore_Reserve",
+      "RecipeExplore_MaxRuns",
+      "RecipeExplore_ConfirmRare",
+      "RecipeExplore_Rescan",
+      "RecipeExplore_PlanJson"
+    ]
+  },
+  {
     "name": "PetitAssistCrafting",
     "entry": "PetitAssistCrafting",
     "label": "手工制作",

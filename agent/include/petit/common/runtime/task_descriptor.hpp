@@ -16,14 +16,14 @@ constexpr std::string_view to_string(TaskMaturity maturity) noexcept {
     return task_maturity_to_string(maturity);
 }
 
-// 60 项对外任务的静态只读元数据（对齐 9 业务域与 8 大 PI 分组）。
+// 63 项对外任务的静态只读元数据（对齐 9 业务域与 8 大 PI 分组）。
 struct TaskDescriptor {
     std::string_view name;
     std::string_view domain;
     TaskMaturity maturity;
 };
 
-inline constexpr std::size_t kTaskDescriptorCount = 60;
+inline constexpr std::size_t kTaskDescriptorCount = 63;
 
 inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescriptors = {{
     // lifecycle (4): 3 stable, 1 experimental
@@ -65,9 +65,12 @@ inline constexpr std::array<TaskDescriptor, kTaskDescriptorCount> kTaskDescripto
     {"PetitExtNpcGift", "routine", TaskMaturity::Experimental},
     {"PetitExtLucaTree", "routine", TaskMaturity::Experimental},
 
-    // craft_shop (9): 3 stable, 6 new
+    // craft_shop (12): 3 stable, 9 new
     {"PetitAutoCooking", "craft_shop", TaskMaturity::Stable},
     {"PetitValueCook", "craft_shop", TaskMaturity::New},
+    {"PetitCookingInventoryScan", "craft_shop", TaskMaturity::New},
+    {"PetitCookingRecipeScan", "craft_shop", TaskMaturity::New},
+    {"PetitRecipeExplore", "craft_shop", TaskMaturity::New},
     {"PetitAssistCrafting", "craft_shop", TaskMaturity::Stable},
     {"PetitCraftQueue", "craft_shop", TaskMaturity::New},
     {"PetitShopBulkBuy", "craft_shop", TaskMaturity::Stable},

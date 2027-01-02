@@ -7,10 +7,10 @@
   "mirrorchyan_multiplatform": true,
   "welcome": [
     "## 免费开源声明\n**⚠️ 重要防骗提示：星布喵 (PetitMeow) 是完全免费、公开源码的开源项目！**\n\n如果您是通过任何渠道**付费购买**的本软件、安装包、代安装服务或付费进群获取的，您已经遭遇倒卖诈骗，**请立刻申请退款并举报商家！**\n\n- 官方唯一开源仓库：GitHub 仓库 huanxin886 下的 PetitMeow\n- 本项目永不收费、不设卡密、不出售任何付费版本，请勿向任何第三方付款。",
-    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 60 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭遥测且默认绝不上传截图，启动时仅匿名只读拉取公开在线公告（不上传任何设备或账号数据，可在设置页关闭）；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在额外单独开启故障截图开关后，才附带最多 1 张已涂黑右下角 UID 的脱敏截图（<= 250 KiB），绝不上传账号隐私。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
-    "## 首次使用提示\n内置 50 组（100 张 720P 与 1080P 无损）触屏视觉模板，已适配手机端 30 FPS 锁帧环境。不同机型与屏幕比例下，如 18 个点位或 33 个识别框存在偏移，请通过悬浮球或设置页进入「实机校准模式」拖拽调整并保存到 overrides 目录。"
+    "## 独立开源与隐私声明\n欢迎使用星布喵 (PetitMeow)！本资源包面向《星布谷地》（Petit Planet）Android 端自动化，基于 MaaFramework Project Interface V2 构建，完整支持 63 项任务与 8 套一键预设。\n\nPetitMeow 是独立开源项目，基于电脑版 MaaPetit（architect9331）与 Aliothmoon（MaaFwApp）开发，与上述上游项目及《星布谷地》游戏官方均无隶属关系。本项目默认关闭主遥测与二级优化采集开关（默认零截图与零账号隐私），启动时仅匿名只读拉取公开在线公告（不上传任何设备或账号数据，可在设置页关闭）；仅在你于设置页主动开启并同意后，才会匿名上报崩溃堆栈与脱敏失败摘要；仅在你额外单独同意二级「帮助我们优化」开关后，才会在运行期 12 类场景于内存涂黑右下角 UID 并缩放压缩后逐帧直传，并允许失败事件附带最多 1 张涂黑 JPEG，随时可关闭撤回。本工具仅通过公开图像识别与模拟触控运行，不读取或修改游戏内存。",
+    "## 首次使用提示\n内置 720P 基准与 1080P 高清触屏视觉模板，已适配手机端 30 FPS 锁帧环境。不同机型与屏幕比例下，如 18 个点位或 33 个识别框存在偏移，请通过悬浮球或设置页进入「实机校准模式」拖拽调整并保存到 overrides 目录。"
   ],
-  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 60 项任务。",
+  "description": "《星布谷地》（Petit Planet）Android 端纯离线自动化资源包，涵盖游戏启停、日常领取、自动钓鱼、采集与赶海、制作与演奏、地图与实用工具、常驻探索辅助及开发与调试 8 类分组共 63 项任务。",
   "contact": "问题反馈与交流请前往 GitHub 仓库 huanxin886 下的 PetitMeow Issues 页面。",
   "license": "LICENSE",
   "github": "https://github.com/huanxin886/PetitMeow",
@@ -937,6 +937,59 @@
         "ValueCook_MaxStars",
         "ValueCook_Keep",
         "ValueCook_Preview"
+      ]
+    },
+    {
+      "name": "PetitCookingInventoryScan",
+      "entry": "PetitCookingInventoryScan",
+      "label": "扫描料理库存",
+      "description": "在灶台自由烹饪食材列表页只读翻页扫描食材星级与堆叠数量，自动同步至菜谱工作台库存（未识别槽位保留原记录并标为待核实，绝不点击开始烹饪或消耗食材）。",
+      "group": [
+        "crafting"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": []
+    },
+    {
+      "name": "PetitCookingRecipeScan",
+      "entry": "PetitCookingRecipeScan",
+      "label": "扫描料理菜谱",
+      "description": "在灶台菜谱目录页只读遍历 4 类菜谱页签，同步烹饪等级、已解锁菜谱、熟练度与待掌握状态至菜谱工作台（严禁修改图鉴收集标记，绝不点击烹饪或探索）。",
+      "group": [
+        "crafting"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": []
+    },
+    {
+      "name": "PetitRecipeExplore",
+      "entry": "PetitRecipeExplore",
+      "label": "独立菜谱探索",
+      "description": "支持仅配方提示（零消耗）、探索当前菜谱、批量探索待掌握与全目录扫描探索 4 种模式；全程受品质上限、保留件数与螃蟹护栏保护，炫彩生物与未知弹窗永久自动取消。",
+      "group": [
+        "crafting"
+      ],
+      "maturity": "new",
+      "controller": [
+        "petit_android"
+      ],
+      "default_check": false,
+      "option": [
+        "RecipeExplore_Mode",
+        "RecipeExplore_MaxQuality",
+        "RecipeExplore_Reserve",
+        "RecipeExplore_MaxRuns",
+        "RecipeExplore_ConfirmRare",
+        "RecipeExplore_Rescan",
+        "RecipeExplore_PlanJson"
       ]
     },
     {
@@ -12788,6 +12841,234 @@
           }
         }
       ]
+    },
+    "RecipeExplore_Mode": {
+      "type": "select",
+      "label": "探索模式",
+      "description": "「仅配方提示」严格零点击零消耗，仅回传可探索配方提示；「探索当前菜谱」仅尝试灶台当前选中菜肴；「批量探索待掌握」与「全目录扫描探索」按品质与保留守卫逐一解锁未掌握菜谱。",
+      "default_case": "hint",
+      "cases": [
+        {
+          "name": "hint",
+          "label": "仅配方提示（零消耗，默认）",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "mode": "hint"
+              }
+            }
+          }
+        },
+        {
+          "name": "current",
+          "label": "探索当前菜谱（单道）",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "mode": "current"
+              }
+            }
+          }
+        },
+        {
+          "name": "pending",
+          "label": "批量探索待掌握菜谱",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "mode": "pending"
+              }
+            }
+          }
+        },
+        {
+          "name": "catalog",
+          "label": "全目录扫描探索未掌握菜谱",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "mode": "catalog"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RecipeExplore_MaxQuality": {
+      "type": "select",
+      "label": "允许消耗食材品质上限",
+      "description": "探索开火前严格校验槽位品质；任何档位下均硬红线禁止消耗炫彩/焕彩与未知品质食材。",
+      "default_case": "blue",
+      "cases": [
+        {
+          "name": "white",
+          "label": "仅白色普通",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "max_quality": "white"
+              }
+            }
+          }
+        },
+        {
+          "name": "blue",
+          "label": "蓝色及以下（默认）",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "max_quality": "blue"
+              }
+            }
+          }
+        },
+        {
+          "name": "purple",
+          "label": "紫色及以下",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "max_quality": "purple"
+              }
+            }
+          }
+        },
+        {
+          "name": "gold",
+          "label": "金色及以下（仍禁炫彩）",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "max_quality": "gold"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RecipeExplore_Reserve": {
+      "type": "input",
+      "label": "每种食材保留数量",
+      "description": "每种食材至少保留的库存件数（范围 0–999，默认 1）；库存不高于该值或未读清数量时自动拦截，防止耗尽稀有食材。",
+      "inputs": [
+        {
+          "name": "reserve",
+          "label": "保留件数（0–999）",
+          "pipeline_type": "int",
+          "default": "1",
+          "verify": "^(0|[1-9][0-9]{0,2})$",
+          "pattern_msg": "请输入 0 到 999 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitRecipeExplore": {
+          "custom_action_param": {
+            "reserve": "{reserve}"
+          }
+        }
+      }
+    },
+    "RecipeExplore_MaxRuns": {
+      "type": "input",
+      "label": "单次探索菜谱上限",
+      "description": "单次任务最多尝试探索的菜谱数量（范围 1–100，默认 5；「探索当前菜谱」模式自动固定为 1）。",
+      "inputs": [
+        {
+          "name": "max_runs",
+          "label": "上限次数（1–100）",
+          "pipeline_type": "int",
+          "default": "5",
+          "verify": "^([1-9]|[1-9][0-9]|100)$",
+          "pattern_msg": "请输入 1 到 100 之间的整数"
+        }
+      ],
+      "pipeline_override": {
+        "PetitRecipeExplore": {
+          "custom_action_param": {
+            "max_runs": "{max_runs}"
+          }
+        }
+      }
+    },
+    "RecipeExplore_ConfirmRare": {
+      "type": "switch",
+      "label": "允许自动确认高品质弹窗",
+      "description": "仅在非提示模式且品质上限为紫/金，且弹窗确认为纯高品质食材时自动确认；炫彩生物与未知弹窗在任何设置下永远自动取消。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "confirm_rare": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "confirm_rare": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RecipeExplore_Rescan": {
+      "type": "switch",
+      "label": "从首页签重新扫描目录",
+      "description": "仅在「批量探索待掌握」或「全目录扫描探索」模式下生效；开启后从「简单」页签起按顺序完整排查全部 4 类页签。",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "rescan": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "关闭（默认）",
+          "pipeline_override": {
+            "PetitRecipeExplore": {
+              "custom_action_param": {
+                "rescan": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "RecipeExplore_PlanJson": {
+      "type": "input",
+      "label": "探索配置 JSON（工作台下发）",
+      "description": "由菜谱工作台「扫描探索」面板一键下发的探索配置 JSON；非空时优先覆盖上方单独选项，留空则按上方选项执行。",
+      "inputs": [
+        {
+          "name": "plan_json",
+          "label": "探索配置 JSON（可留空）",
+          "pipeline_type": "string",
+          "default": ""
+        }
+      ],
+      "pipeline_override": {
+        "PetitRecipeExplore": {
+          "custom_action_param": {
+            "plan_json": "{plan_json}"
+          }
+        }
+      }
     },
     "GlenSellDishes_Mode": {
       "type": "select",

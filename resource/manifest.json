@@ -10,10 +10,19 @@
     "overrides_dir": "overrides"
   },
   "tasks": {
-    "count": 60,
+    "count": 63,
     "groups": 8,
     "presets": 8,
-    "options": 429
+    "options": 436
+  },
+  "mcp": {
+    "tools": 68,
+    "resources": 6,
+    "tiers": {
+      "read_only": 20,
+      "config_write": 24,
+      "virtual_display_control": 24
+    }
   },
   "anchors": {
     "path": "resource/presets/default_anchors.json",
@@ -66,8 +75,8 @@
       "required": true,
       "count": 165,
       "updated_at": "2026-12-16",
-      "size": 124423,
-      "sha256": "e9c2b293fcac3616af6a21e4532a0f2c0cee8a46f9d80a2470ffbe096c7811c2",
+      "size": 125031,
+      "sha256": "373f9b04457c77ba4cc7a73cbb44f9c7135ebc952ddddd5fe0afa1e42e43f19c",
       "license": "AGPL-3.0-only",
       "source": "architect9331/MaaPetit resource/data/cuisine_recipes.json"
     },

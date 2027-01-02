@@ -185,7 +185,7 @@ void test_api_table_validation() {
 }
 
 void test_action_count_and_lifecycle() {
-    EXPECT_TRUE(petit_agent_inproc_action_count() == 57);
+    EXPECT_TRUE(petit_agent_inproc_action_count() == 60);
 
     std::size_t reco_count = 0;
     const auto* recos = petit::agent_rt::get_registered_recognitions(reco_count);
@@ -211,7 +211,7 @@ void test_action_count_and_lifecycle() {
         capture_log_cb,
         &logs);
     EXPECT_TRUE(handle != nullptr);
-    EXPECT_TRUE(g_fake_state.registered.size() == 57u);
+    EXPECT_TRUE(g_fake_state.registered.size() == 60u);
     {
         bool has_six_fish = false;
         bool has_six_cal = false;
@@ -219,6 +219,9 @@ void test_action_count_and_lifecycle() {
         bool has_dyeing = false;
         bool has_glen_dishes = false;
         bool has_neighbor_pref = false;
+        bool has_cook_inv_scan = false;
+        bool has_cook_rec_scan = false;
+        bool has_recipe_explore = false;
         for (const auto& name : g_fake_state.registered) {
             if (name == "PetitSixPondFishing") has_six_fish = true;
             if (name == "PetitSixPondCalibrate") has_six_cal = true;
@@ -226,6 +229,9 @@ void test_action_count_and_lifecycle() {
             if (name == "PetitFurnitureDyeing") has_dyeing = true;
             if (name == "PetitGlenSellDishes") has_glen_dishes = true;
             if (name == "PetitNeighborPreferenceScan") has_neighbor_pref = true;
+            if (name == "PetitCookingInventoryScan") has_cook_inv_scan = true;
+            if (name == "PetitCookingRecipeScan") has_cook_rec_scan = true;
+            if (name == "PetitRecipeExplore") has_recipe_explore = true;
         }
         EXPECT_TRUE(has_six_fish);
         EXPECT_TRUE(!has_six_cal);
@@ -233,6 +239,9 @@ void test_action_count_and_lifecycle() {
         EXPECT_TRUE(has_dyeing);
         EXPECT_TRUE(has_glen_dishes);
         EXPECT_TRUE(has_neighbor_pref);
+        EXPECT_TRUE(has_cook_inv_scan);
+        EXPECT_TRUE(has_cook_rec_scan);
+        EXPECT_TRUE(has_recipe_explore);
     }
     EXPECT_TRUE(g_fake_state.unregistered.empty());
     EXPECT_TRUE(g_fake_state.registered_recos.size() == 3u);
@@ -244,7 +253,7 @@ void test_action_count_and_lifecycle() {
     bool saw_inproc_diag = false;
     for (const auto& [line, is_err] : logs.lines) {
         if (!is_err &&
-            line.find("已进程内直连注册 57 个自定义 Action 与 3 个自定义 Recognition") != std::string::npos) {
+            line.find("已进程内直连注册 60 个自定义 Action 与 3 个自定义 Recognition") != std::string::npos) {
             saw_inproc_diag = true;
         }
     }
@@ -253,7 +262,7 @@ void test_action_count_and_lifecycle() {
     petit_agent_inproc_request_stop(handle);
     petit_agent_inproc_reset_stop(handle);
     petit_agent_inproc_unregister(handle);
-    EXPECT_TRUE(g_fake_state.unregistered.size() == 57u);
+    EXPECT_TRUE(g_fake_state.unregistered.size() == 60u);
     EXPECT_TRUE(g_fake_state.unregistered_recos.size() == 3u);
 }
 
@@ -289,8 +298,8 @@ void test_partial_registration_rollback() {
         capture_log_cb,
         &logs);
     EXPECT_TRUE(handle2 == nullptr);
-    EXPECT_TRUE(g_fake_state.registered.size() == 57u);
-    EXPECT_TRUE(g_fake_state.unregistered.size() == 57u);
+    EXPECT_TRUE(g_fake_state.registered.size() == 60u);
+    EXPECT_TRUE(g_fake_state.unregistered.size() == 60u);
     EXPECT_TRUE(g_fake_state.registered_recos.size() == 1u);
     EXPECT_TRUE(g_fake_state.unregistered_recos.size() == 1u);
     // 回滚必须清空全局 Logger 与 ModelDiagnostics 回调，不能向已释放的 session 派发日志。
@@ -394,7 +403,7 @@ void test_inproc_lifecycle_resets_shared_network_quota() {
 }
 
 void test_onnx_scratch_release_memory() {
-    EXPECT_TRUE(petit_agent_inproc_action_count() == 57);
+    EXPECT_TRUE(petit_agent_inproc_action_count() == 60);
 
     // 1. 直接验证 OnnxScratch::release_memory() 真正通过空容器 swap 归还堆容量（capacity() == 0）
     petit::perception::onnx::OnnxScratch local_scratch;
@@ -583,7 +592,7 @@ void test_unregister_clears_audio_demand_refs_and_multi_round_reuse() {
         capture_log_cb,
         &logs);
     EXPECT_TRUE(handle != nullptr);
-    EXPECT_TRUE(g_fake_state.registered.size() == 57u);
+    EXPECT_TRUE(g_fake_state.registered.size() == 60u);
     EXPECT_TRUE(g_fake_state.unregistered.empty());
 
     // 连续多轮 request_stop -> reset_stop -> update_run_env：无需 unregister，保留静态配置并精准刷新追踪键。
@@ -624,7 +633,7 @@ void test_unregister_clears_audio_demand_refs_and_multi_round_reuse() {
     EXPECT_TRUE(petit::agent_rt::get_audio_demand_refs_for_test() == 2);
     petit_agent_inproc_unregister(handle);
     EXPECT_TRUE(petit::agent_rt::get_audio_demand_refs_for_test() == 0);
-    EXPECT_TRUE(g_fake_state.unregistered.size() == 57u);
+    EXPECT_TRUE(g_fake_state.unregistered.size() == 60u);
 
     int cb_demanded = 0;
     petit_agent_inproc_set_audio_demand_callback(
@@ -681,6 +690,6 @@ int main() {
     test_audio_arm_disarm_and_demand_callback();
     test_unregister_clears_audio_demand_refs_and_multi_round_reuse();
     test_inproc_onnx_benchmark_api_and_new_task_params();
-    std::cout << "[test_inproc_agent] ALL PASSED (57 actions + 3 recognitions + benchmark C API verified)\n";
+    std::cout << "[test_inproc_agent] ALL PASSED (60 actions + 3 recognitions + benchmark C API verified)\n";
     return 0;
 }

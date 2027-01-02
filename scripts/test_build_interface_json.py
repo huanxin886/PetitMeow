@@ -55,6 +55,9 @@ EXPECTED_NEW = {
     "PetitBackpackScan",
     "PetitFurnitureDyeing",
     "PetitValueCook",
+    "PetitCookingInventoryScan",
+    "PetitCookingRecipeScan",
+    "PetitRecipeExplore",
     "PetitCraftQueue",
     "PetitShopItemScan",
     "PetitGlenSellDailyFish",
@@ -81,6 +84,9 @@ EXPECTED_ADDED_TASKS = {
     "PetitBackpackScan",
     "PetitFurnitureDyeing",
     "PetitValueCook",
+    "PetitCookingInventoryScan",
+    "PetitCookingRecipeScan",
+    "PetitRecipeExplore",
     "PetitCraftQueue",
     "PetitShopItemScan",
     "PetitGlenSellDailyFish",
@@ -150,6 +156,9 @@ EXPECTED_GROUP_TASKS: dict[str, list[str]] = {
     "crafting": [
         "PetitAutoCooking",
         "PetitValueCook",
+        "PetitCookingInventoryScan",
+        "PetitCookingRecipeScan",
+        "PetitRecipeExplore",
         "PetitAssistCrafting",
         "PetitCraftQueue",
         "PetitAutoRhythm",
@@ -487,6 +496,14 @@ EXPECTED_ADDED_OPTIONS = {
     "DailyNeighbor_AcceptRequests",
     "DailyNeighbor_UseSpecialAbility",
     "DailyNeighbor_InviteCompanion",
+    # Wave 4：独立菜谱探索选项与工作台配置下发
+    "RecipeExplore_Mode",
+    "RecipeExplore_MaxQuality",
+    "RecipeExplore_Reserve",
+    "RecipeExplore_MaxRuns",
+    "RecipeExplore_ConfirmRare",
+    "RecipeExplore_Rescan",
+    "RecipeExplore_PlanJson",
 }
 
 
@@ -544,18 +561,25 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 f"顶层字段 {key} 发生意外变更",
             )
 
-        # welcome 3 段声明：0/2 段与基线一致，1 段同步 48 项任务与上游开源来源说明且不含斜杠
+        # welcome 3 段声明：0 段与基线一致；1/2 段校准遥测与模板口径，严守无斜杠与无过期计数契约
         welcome = self.disk_data["welcome"]
         self.assertEqual(len(welcome), 3)
         self.assertEqual(welcome[0], self.baseline["welcome"][0])
-        self.assertEqual(welcome[2], self.baseline["welcome"][2])
         self.assertTrue(welcome[1].startswith("## 独立开源与隐私声明\n"))
-        self.assertIn("60 项任务", welcome[1])
+        self.assertIn("63 项任务", welcome[1])
         self.assertNotIn("37 项任务", welcome[1])
         self.assertIn("基于电脑版 MaaPetit", welcome[1])
         self.assertIn("Aliothmoon", welcome[1])
         self.assertIn("MaaFwApp", welcome[1])
         self.assertIn("无隶属关系", welcome[1])
+        self.assertIn("12 类场景", welcome[1])
+        self.assertNotIn("<= 250 KiB", welcome[1])
+        self.assertNotIn("打 ZIP", welcome[1])
+        self.assertTrue(welcome[2].startswith("## 首次使用提示\n"))
+        self.assertNotIn("50 组", welcome[2])
+        self.assertNotIn("100 张", welcome[2])
+        self.assertIn("实机校准模式", welcome[2])
+        self.assertIn("overrides", welcome[2])
         for idx, entry in enumerate(welcome):
             self.assertNotIn("/", entry, f"welcome[{idx}] 不得包含 '/' 以兼容 TelemetryBoundaryTest")
             self.assertNotIn("\\", entry, f"welcome[{idx}] 不得包含 '\\\\'")
@@ -580,7 +604,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 60, "groups": 8, "presets": 8, "options": 429})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 63, "groups": 8, "presets": 8, "options": 436})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -616,7 +640,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
 
     def test_top_level_description_whitelisted_update(self) -> None:
         new_desc = self.disk_data["description"]
-        self.assertIn("共 60 项任务", new_desc)
+        self.assertIn("共 63 项任务", new_desc)
         self.assertIn("8 类分组", new_desc)
         self.assertNotIn("共 32 项任务", new_desc)
         self.assertNotIn("共 42 项任务", new_desc)
@@ -628,7 +652,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 429)
+        self.assertEqual(len(disk_opts), 436)
 
         # 清理失效 v4/v6 模型后，PondFish_LineModel 仅保留 v7 与纯视觉 cv
         pond_lm_cases = {c["name"]: c for c in disk_opts["PondFish_LineModel"]["cases"]}
@@ -1044,7 +1068,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_by_name = {t["name"]: t for t in base_tasks}
         new_tasks = self.disk_data["task"]
         self.assertEqual(len(base_tasks), 37)
-        self.assertEqual(len(new_tasks), 60)
+        self.assertEqual(len(new_tasks), 63)
         self.assertEqual(set(base_by_name.keys()) - {t["name"] for t in new_tasks}, EXPECTED_REMOVED_TASKS)
         self.assertEqual({t["name"] for t in new_tasks} - set(base_by_name.keys()), EXPECTED_ADDED_TASKS)
 
@@ -1083,7 +1107,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     reverted["label"] = old_lbl
                 self.assertEqual(reverted, base_t, f"未迁移基线任务 {name} 发生意外漂移")
 
-        self.assertEqual(maturity_counts, {"stable": 27, "new": 23, "experimental": 10})
+        self.assertEqual(maturity_counts, {"stable": 27, "new": 26, "experimental": 10})
 
         # 校验 PetitFixedFishing / PetitAutoReel 文案统一为「黄钩咬钩图标」，且 PetitAutoReel 其余字段与基线一致
         tasks_by_name = {t["name"]: t for t in new_tasks}
@@ -1180,6 +1204,22 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "ValueCook_MaxStars",
                     "ValueCook_Keep",
                     "ValueCook_Preview",
+                ],
+            ),
+            "PetitCookingInventoryScan": ("crafting", "new", "扫描料理库存", []),
+            "PetitCookingRecipeScan": ("crafting", "new", "扫描料理菜谱", []),
+            "PetitRecipeExplore": (
+                "crafting",
+                "new",
+                "独立菜谱探索",
+                [
+                    "RecipeExplore_Mode",
+                    "RecipeExplore_MaxQuality",
+                    "RecipeExplore_Reserve",
+                    "RecipeExplore_MaxRuns",
+                    "RecipeExplore_ConfirmRare",
+                    "RecipeExplore_Rescan",
+                    "RecipeExplore_PlanJson",
                 ],
             ),
             "PetitCraftQueue": ("crafting", "new", None, ["CraftQueue_PlanJson"]),

@@ -459,6 +459,7 @@ add_library(petit_tasks STATIC
     src/tasks/craft_shop/cooking_plan_inventory.cpp
     src/tasks/craft_shop/cooking_plan_runner.cpp
     src/tasks/craft_shop/cooking_recipe_selector.cpp
+    src/tasks/craft_shop/task_cooking_scan_explore.cpp
     src/tasks/craft_shop/task_craft.cpp
     src/tasks/craft_shop/craft_queue_vision.cpp
     src/tasks/craft_shop/task_craft_queue.cpp
@@ -1145,4 +1146,6 @@ if (PETIT_BUILD_TESTS)
     # Wave 3: 家具染色（#1918）与格连料理逐份扫价预选（#1510）离线单测
     petit_add_host_test(test_furniture_dyeing COST 25)
     petit_add_host_test(test_glen_sell_dishes COST 25)
+    # Wave 4: 料理只读扫描（库存/菜谱）与独立菜谱探索离线单测
+    petit_add_host_test(test_cooking_scan_explore COST 30)
 endif()

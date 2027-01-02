@@ -1,0 +1,111 @@
+{
+  "RecipeExplore_Mode": {
+    "$kind": "select",
+    "label": "探索模式",
+    "description": "「仅配方提示」严格零点击零消耗，仅回传可探索配方提示；「探索当前菜谱」仅尝试灶台当前选中菜肴；「批量探索待掌握」与「全目录扫描探索」按品质与保留守卫逐一解锁未掌握菜谱。",
+    "node": "PetitRecipeExplore",
+    "param": "mode",
+    "default_case": "hint",
+    "cases": [
+      {
+        "name": "hint",
+        "label": "仅配方提示（零消耗，默认）"
+      },
+      {
+        "name": "current",
+        "label": "探索当前菜谱（单道）"
+      },
+      {
+        "name": "pending",
+        "label": "批量探索待掌握菜谱"
+      },
+      {
+        "name": "catalog",
+        "label": "全目录扫描探索未掌握菜谱"
+      }
+    ]
+  },
+  "RecipeExplore_MaxQuality": {
+    "$kind": "select",
+    "label": "允许消耗食材品质上限",
+    "description": "探索开火前严格校验槽位品质；任何档位下均硬红线禁止消耗炫彩/焕彩与未知品质食材。",
+    "node": "PetitRecipeExplore",
+    "param": "max_quality",
+    "default_case": "blue",
+    "cases": [
+      {
+        "name": "white",
+        "label": "仅白色普通"
+      },
+      {
+        "name": "blue",
+        "label": "蓝色及以下（默认）"
+      },
+      {
+        "name": "purple",
+        "label": "紫色及以下"
+      },
+      {
+        "name": "gold",
+        "label": "金色及以下（仍禁炫彩）"
+      }
+    ]
+  },
+  "RecipeExplore_Reserve": {
+    "$kind": "input",
+    "label": "每种食材保留数量",
+    "description": "每种食材至少保留的库存件数（范围 0–999，默认 1）；库存不高于该值或未读清数量时自动拦截，防止耗尽稀有食材。",
+    "node": "PetitRecipeExplore",
+    "param": "reserve",
+    "input_label": "保留件数（0–999）",
+    "pipeline_type": "int",
+    "default": "1",
+    "verify": "^(0|[1-9][0-9]{0,2})$",
+    "pattern_msg": "请输入 0 到 999 之间的整数"
+  },
+  "RecipeExplore_MaxRuns": {
+    "$kind": "input",
+    "label": "单次探索菜谱上限",
+    "description": "单次任务最多尝试探索的菜谱数量（范围 1–100，默认 5；「探索当前菜谱」模式自动固定为 1）。",
+    "node": "PetitRecipeExplore",
+    "param": "max_runs",
+    "input_label": "上限次数（1–100）",
+    "pipeline_type": "int",
+    "default": "5",
+    "verify": "^([1-9]|[1-9][0-9]|100)$",
+    "pattern_msg": "请输入 1 到 100 之间的整数"
+  },
+  "RecipeExplore_ConfirmRare": {
+    "$kind": "switch",
+    "label": "允许自动确认高品质弹窗",
+    "description": "仅在非提示模式且品质上限为紫/金，且弹窗确认为纯高品质食材时自动确认；炫彩生物与未知弹窗在任何设置下永远自动取消。",
+    "node": "PetitRecipeExplore",
+    "param": "confirm_rare",
+    "names": ["Yes", "No"],
+    "values": [true, false],
+    "default": "No",
+    "labels": ["开启", "关闭（默认）"]
+  },
+  "RecipeExplore_Rescan": {
+    "$kind": "switch",
+    "label": "从首页签重新扫描目录",
+    "description": "仅在「批量探索待掌握」或「全目录扫描探索」模式下生效；开启后从「简单」页签起按顺序完整排查全部 4 类页签。",
+    "node": "PetitRecipeExplore",
+    "param": "rescan",
+    "names": ["Yes", "No"],
+    "values": [true, false],
+    "default": "No",
+    "labels": ["开启", "关闭（默认）"]
+  },
+  "RecipeExplore_PlanJson": {
+    "$kind": "input",
+    "label": "探索配置 JSON（工作台下发）",
+    "description": "由菜谱工作台「扫描探索」面板一键下发的探索配置 JSON；非空时优先覆盖上方单独选项，留空则按上方选项执行。",
+    "node": "PetitRecipeExplore",
+    "param": "plan_json",
+    "input_name": "plan_json",
+    "input_label": "探索配置 JSON（可留空）",
+    "pipeline_type": "string",
+    "default": ""
+  }
+}

@@ -17,6 +17,49 @@
     },
     "timeout": 7200000
   },
+  "PetitCookingInventoryScan": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitCookingInventoryScan",
+    "custom_action_param": {
+      "max_scroll_pages": 18,
+      "columns": 4,
+      "read_unknown_card_ocr": true,
+      "allow_all_tab_click": true,
+      "end_repeats": 2,
+      "emit_metric": true
+    },
+    "timeout": 600000
+  },
+  "PetitCookingRecipeScan": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitCookingRecipeScan",
+    "custom_action_param": {
+      "tabs": [],
+      "max_scroll_pages_per_tab": 8,
+      "emit_metric": true
+    },
+    "timeout": 900000
+  },
+  "PetitRecipeExplore": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitRecipeExplore",
+    "custom_action_param": {
+      "mode": "hint",
+      "max_quality": "blue",
+      "reserve": 1,
+      "max_runs": 5,
+      "confirm_rare": false,
+      "one_dish": false,
+      "rescan": false,
+      "crab_guard_enabled": true,
+      "plan_json": "",
+      "emit_metric": true
+    },
+    "timeout": 3600000
+  },
   "PetitAssistCrafting": {
     "recognition": "DirectHit",
     "action": "Custom",

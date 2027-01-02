@@ -14,8 +14,8 @@ namespace {
 using petit::common::TaskDescriptor;
 using petit::common::TaskMaturity;
 
-// 编译期守门：锁定 60 项表大小与核心字符串转换常量表达式能力。
-static_assert(petit::common::kTaskDescriptors.size() == 60u, "任务表必须精确包含 60 项任务");
+// 编译期守门：锁定 63 项表大小与核心字符串转换常量表达式能力。
+static_assert(petit::common::kTaskDescriptors.size() == 63u, "任务表必须精确包含 63 项任务");
 static_assert(petit::common::to_string(TaskMaturity::Stable) == "stable");
 static_assert(petit::common::to_string(TaskMaturity::New) == "new");
 static_assert(petit::common::to_string(TaskMaturity::Experimental) == "experimental");
@@ -62,6 +62,15 @@ static_assert(petit::common::find_task_descriptor("PetitGlenSellDailyFish")->dom
 static_assert(petit::common::find_task_descriptor("PetitGlenSellDishes") != nullptr);
 static_assert(petit::common::find_task_descriptor("PetitGlenSellDishes")->domain == "craft_shop");
 static_assert(petit::common::find_task_descriptor("PetitGlenSellDishes")->maturity == TaskMaturity::New);
+static_assert(petit::common::find_task_descriptor("PetitCookingInventoryScan") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitCookingInventoryScan")->domain == "craft_shop");
+static_assert(petit::common::find_task_descriptor("PetitCookingInventoryScan")->maturity == TaskMaturity::New);
+static_assert(petit::common::find_task_descriptor("PetitCookingRecipeScan") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitCookingRecipeScan")->domain == "craft_shop");
+static_assert(petit::common::find_task_descriptor("PetitCookingRecipeScan")->maturity == TaskMaturity::New);
+static_assert(petit::common::find_task_descriptor("PetitRecipeExplore") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitRecipeExplore")->domain == "craft_shop");
+static_assert(petit::common::find_task_descriptor("PetitRecipeExplore")->maturity == TaskMaturity::New);
 static_assert(petit::common::find_task_descriptor("PetitShopItemScan") != nullptr);
 static_assert(petit::common::find_task_descriptor("PetitShopItemScan")->domain == "craft_shop");
 static_assert(petit::common::find_task_descriptor("PetitShopItemScan")->maturity == TaskMaturity::New);
@@ -127,9 +136,9 @@ void test_descriptor_table_integrity_and_distribution() {
         }
     }
 
-    expect_true(seen_names.size() == 60u, "exactly 60 unique tasks");
+    expect_true(seen_names.size() == 63u, "exactly 63 unique tasks");
     expect_true(stable_count == 27, "exactly 27 stable tasks");
-    expect_true(new_count == 23, "exactly 23 new tasks");
+    expect_true(new_count == 26, "exactly 26 new tasks");
     expect_true(exp_count == 10, "exactly 10 experimental tasks");
 
     const std::set<std::string_view> expected_exp = {
@@ -154,6 +163,9 @@ void test_descriptor_table_integrity_and_distribution() {
         "PetitBackpackScan",
         "PetitFurnitureDyeing",
         "PetitValueCook",
+        "PetitCookingInventoryScan",
+        "PetitCookingRecipeScan",
+        "PetitRecipeExplore",
         "PetitCraftQueue",
         "PetitShopItemScan",
         "PetitGlenSellDailyFish",
@@ -172,12 +184,12 @@ void test_descriptor_table_integrity_and_distribution() {
     expect_true(exp_names == expected_exp, "experimental task set matches 9-task table");
     expect_true(new_names == expected_new, "new task set matches 14-task table");
 
-    // 9 业务域精确计数（与 60 任务模块化域对齐）
+    // 9 业务域精确计数（与 63 任务模块化域对齐）
     const std::map<std::string_view, int> expected_domains = {
         {"lifecycle", 4},
         {"fishing", 7},
         {"routine", 22},
-        {"craft_shop", 9},
+        {"craft_shop", 12},
         {"explore", 11},
         {"woodcutting", 2},
         {"nav", 2},
@@ -305,6 +317,6 @@ int main() {
         std::cerr << "[FAIL] test_m5_task_descriptor: " << g_failures << " failure(s)\n";
         return 1;
     }
-    std::cout << "[PASS] test_m5_task_descriptor: 60 descriptors (27 stable / 23 new / 10 experimental) verified\n";
+    std::cout << "[PASS] test_m5_task_descriptor: 63 descriptors (27 stable / 26 new / 10 experimental) verified\n";
     return 0;
 }

@@ -70,6 +70,9 @@ object PetitTaskDependencyRegistry {
     private val SELF_PREFLIGHT_BUSINESS_TASKS = setOf(
         "PetitAutoCooking",
         "PetitValueCook",
+        "PetitCookingInventoryScan",
+        "PetitCookingRecipeScan",
+        "PetitRecipeExplore",
         "PetitCraftQueue",
         // auto_open_backpack=false 时在已打开的背包面板直接启动（遮挡主世界 HUD），与 PetitAutoCooking 同理跳过实时主世界探针防死锁。
         "PetitBackpackScan",
