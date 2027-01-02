@@ -71,8 +71,8 @@ internal data class OptimizeImageItem(
  *    与发送协程并清空内存队列及去重表；
  * 2. **有界内存预算**：队列硬上限 [maxQueueFrames]（默认 `<= 24` 帧）与总字节上限 [maxQueueBytes]
  *    （默认 `<= 2 MiB`），超限自动丢弃最旧帧；单张图严格 `<= maxImageBytes`（默认 `<= 512 KiB`）；
- * 3. **白名单与脱敏头校验**：仅放行 12 类白名单（与 [RuntimeShotCategory] 单一真源严格对齐：
- *    `stuck|fishing|fish|cast|turnaround|pier_bypass|white_line|inland_seg|coastal_seg|beachcombing|woodcut|backpack`）
+ * 3. **白名单与脱敏头校验**：仅放行 13 类白名单（与 [RuntimeShotCategory] 单一真源严格对齐：
+ *    `stuck|fishing|fish|cast|turnaround|pier_bypass|white_line|inland_seg|coastal_seg|beachcombing|woodcut|backpack|hud`）
  *    与 `uidMasked == true`；所有可选文本头先经 [TelemetryScrubber.scrubText] 脱敏并清洗为安全 ASCII，
  *    可选结构化采样元信息 `X-Sample-Meta` 经 [sanitizeMetaJsonHeader] 脱敏并转义为紧凑纯 ASCII JSON（`<= 1024 B`）；
  * 4. **平滑节流与有界容错**：按 `sha256` 客户端近期去重，最小发送间隔 [minSendIntervalMs]（默认 1.5s，
@@ -420,7 +420,7 @@ internal class OptimizeImageUploader(
         const val DEFAULT_MIN_SEND_INTERVAL_MS = 1_500L
         const val DEFAULT_RETRY_DELAY_MS = 2_000L
 
-        /** 与 [RuntimeShotCategory] 保持单一真源对齐的 12 类运行期图像采集白名单。 */
+        /** 与 [RuntimeShotCategory] 保持单一真源对齐的 13 类运行期图像采集白名单。 */
         val VALID_CATEGORIES: Set<String> = RuntimeShotCategory.entries
             .mapTo(LinkedHashSet(RuntimeShotCategory.entries.size)) { it.wireName }
 

@@ -30,7 +30,7 @@ import kotlinx.serialization.json.put
 import timber.log.Timber
 
 /**
- * 运行期 12 类脱敏截图的内存内涂黑强压缩与本地导出缓存存储：`files/datasets/pending/<runId>/<event>/<seq>_<tag>.<ext>`
+ * 运行期 13 类脱敏截图的内存内涂黑强压缩与本地导出缓存存储：`files/datasets/pending/<runId>/<event>/<seq>_<tag>.<ext>`
  *
  * 硬约束（统一在存储层闭环，调用方不需要各自判重或脱敏）：
  * 1. **内存内涂黑强压缩、绝不在 `.staging/` 落盘未涂黑原图**：原始截帧直接进内存（跨进程 IPC
@@ -547,7 +547,7 @@ class DatasetCaptureStore(
         /** 同 event+tag 采样限频窗口（10s）：避免卡住/鱼影连续刷屏 */
         const val THROTTLE_WINDOW_MS = 10_000L
 
-        /** 单轮最大保留帧数（48 张，兼顾 12 类场景覆盖与稀缺重训类吞吐） */
+        /** 单轮最大保留帧数（48 张，兼顾 13 类场景覆盖与稀缺重训类吞吐） */
         const val MAX_PER_RUN = 48
 
         /** 单类事件单轮最大帧数：防止高频鱼影挤占卡住/掉头/过桥名额 */

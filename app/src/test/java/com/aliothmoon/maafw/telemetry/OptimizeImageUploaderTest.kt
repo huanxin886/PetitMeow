@@ -386,6 +386,7 @@ class OptimizeImageUploaderTest {
                 "beachcombing",
                 "woodcut",
                 "backpack",
+                "hud",
             )
             assertEquals(expectedCategories, OptimizeImageUploader.VALID_CATEGORIES)
             assertEquals(24, OptimizeImageUploader.MAX_QUEUE_FRAMES)
@@ -782,6 +783,70 @@ class OptimizeImageUploaderTest {
                     )
                 }
                 assertEquals(24, uploader.pendingCount())
+                uploader.deactivateAndClear()
+            } finally {
+                scope.cancel()
+                server.close()
+                tempRoot.deleteRecursively()
+                tempEphemeral.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `accepts 13th hud category from PetitShot hud and hud_icon_tiny through optimize-images`() =
+        runBlocking {
+            assertTrue("hud must be in OptimizeImageUploader.VALID_CATEGORIES", "hud" in OptimizeImageUploader.VALID_CATEGORIES)
+            assertEquals(13, OptimizeImageUploader.VALID_CATEGORIES.size)
+
+            val tempRoot = createTempDirectory("opt-hud-e2e").toFile()
+            val tempEphemeral = createTempDirectory("opt-hud-ephemeral").toFile()
+            val server = LoopbackImageServer { _, req ->
+                202 to """{"ok":true,"sample_id":13,"sha256":"hud","duplicate":false,"category":"${req.headers["x-sample-category"]}"}"""
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val parsed = com.aliothmoon.maafw.runner.parsePetitShotLine(
+                    """@@PETIT:SHOT@@ {"event":"hud_icon_tiny","stage":"hud_cls","tag":"hud_tiny_1","meta":{"model":"hud_icon_tiny","conf":0.61}}""",
+                )
+                assertNotNull(parsed)
+                assertEquals("hud", parsed!!.event)
+                assertEquals(com.aliothmoon.maafw.runner.RuntimeShotCategory.HUD, parsed.category)
+
+                val store = DatasetCaptureStore(
+                    rootDir = tempRoot,
+                    throttleWindowMs = 0L,
+                    encodeFrame = { raw ->
+                        EncodedScreenshot(raw.copyOf(), DatasetCaptureStore.CONTENT_TYPE_JPEG, "jpg")
+                    },
+                    ephemeralDirProvider = { tempEphemeral },
+                )
+                val frame = store.captureFromBytes(
+                    runId = "run-hud-1",
+                    shot = parsed,
+                    rawBytes = jpegPayload(777),
+                )
+                assertNotNull(frame)
+                assertEquals("hud", frame!!.category)
+
+                val uploader = OptimizeImageUploader(
+                    scope = scope,
+                    ioDispatcher = Dispatchers.IO,
+                    transport = OptimizeImageUploader.defaultHttpTransport(newHttpClient()),
+                    anonIdProvider = { fakeAnonId },
+                    baseUrlOverride = server.baseUrl,
+                    minSendIntervalMs = 0L,
+                    retryDelayMs = 10L,
+                )
+                uploader.activate(dualOptInActive(attachScreenshots = true))
+                assertTrue(uploader.enqueue(frame))
+                assertTrue(server.awaitRequests(1))
+
+                val req = server.requests.single()
+                assertEquals("POST", req.method)
+                assertEquals("/ingest/v1/optimize-images", req.path)
+                assertEquals("hud", req.headers["x-sample-category"])
+                assertEquals("true", req.headers["x-uid-masked"])
+                assertEquals("hud_cls", req.headers["x-sample-stage"])
                 uploader.deactivateAndClear()
             } finally {
                 scope.cancel()

@@ -110,7 +110,10 @@ class DatasetCaptureStoreTest {
             """@@PETIT:SHOT@@ {"event":"turnaround","stage":"inland_180","tag":"turn_1"}""" to RuntimeShotCategory.TURNAROUND,
             """@@PETIT:SHOT@@ {"event":"pier_bypass","stage":"bypass_enter","tag":"pier_1"}""" to RuntimeShotCategory.PIER_BYPASS,
             """@@PETIT:SHOT@@ {"event":"bridge","stage":"cross","tag":"bridge_1"}""" to RuntimeShotCategory.PIER_BYPASS,
+            """@@PETIT:SHOT@@ {"event":"hud","stage":"idle_check","tag":"hud_1"}""" to RuntimeShotCategory.HUD,
+            """@@PETIT:SHOT@@ {"event":"hud_icon_tiny","stage":"icon_cls","tag":"hud_2"}""" to RuntimeShotCategory.HUD,
         )
+        assertEquals(13, RuntimeShotCategory.entries.size)
         for ((line, expected) in cases) {
             assertTrue("Must recognize shot line: $line", isPetitShotLine(line))
             val parsed = parsePetitShotLine(line)
@@ -496,8 +499,15 @@ class DatasetCaptureStoreTest {
                 RuntimeShotCategory.BACKPACK,
                 "model:backpack_item|reason:hard",
             ),
+            Triple(
+                """@@PETIT:SHOT@@ {"event":"hud","stage":"hud_uncertain","tag":"model:hud_icon_tiny|reason:hard"}""",
+                RuntimeShotCategory.HUD,
+                "model:hud_icon_tiny|reason:hard",
+            ),
         )
-        assertEquals(12, RuntimeShotCategory.entries.size)
+        assertEquals(13, RuntimeShotCategory.entries.size)
+        assertEquals(RuntimeShotCategory.HUD, RuntimeShotCategory.fromRawEvent("hud"))
+        assertEquals(RuntimeShotCategory.HUD, RuntimeShotCategory.fromRawEvent("hud_icon_tiny"))
         assertEquals(RuntimeShotCategory.BACKPACK, RuntimeShotCategory.fromRawEvent("backpack"))
         assertEquals(RuntimeShotCategory.BACKPACK, RuntimeShotCategory.fromRawEvent("backpack_item"))
         assertEquals(RuntimeShotCategory.BACKPACK, RuntimeShotCategory.fromRawEvent("flower_dock"))
