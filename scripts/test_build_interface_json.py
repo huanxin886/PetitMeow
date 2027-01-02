@@ -28,7 +28,9 @@ import build_interface_json as compiler  # noqa: E402
 
 BASELINE_REV = "eabb5a54"
 SRC_DIR = REPO_ROOT / "config" / "interface_src"
+I18N_DIR = REPO_ROOT / "config" / "docs_src" / "i18n"
 OUT_PATH = REPO_ROOT / "resource" / "interface.json"
+LOCALES_DIR = REPO_ROOT / "resource" / "locales"
 MANIFEST_PATH = REPO_ROOT / "resource" / "manifest.json"
 
 EXPECTED_EXT_DAILY_TASKS = {
@@ -520,17 +522,43 @@ class TestBuildInterfaceJson(unittest.TestCase):
         cls.baseline_bytes = _load_baseline_bytes()
         cls.baseline_text = cls.baseline_bytes.decode("utf-8")
         cls.baseline = json.loads(cls.baseline_text)
-        cls.compiled = compiler.build_interface_dict(SRC_DIR)
+        cls.compiled, cls.zh_locale, cls.en_locale = compiler.build_interface_bundle(
+            SRC_DIR,
+            i18n_dir=I18N_DIR,
+        )
         cls.rendered = compiler.render_interface_json(cls.compiled)
         cls.disk_bytes = OUT_PATH.read_bytes()
-        cls.disk_data = json.loads(cls.disk_bytes.decode("utf-8"))
+        cls.disk_raw_data = json.loads(cls.disk_bytes.decode("utf-8"))
+        if cls.zh_locale is not None:
+            cls.disk_zh_locale = json.loads((LOCALES_DIR / "zh-cn.json").read_text(encoding="utf-8"))
+            cls.disk_en_locale = json.loads((LOCALES_DIR / "en.json").read_text(encoding="utf-8"))
+            cls.disk_data = compiler.resolve_interface_locale(cls.disk_raw_data, cls.disk_zh_locale)
+        else:
+            cls.disk_zh_locale = None
+            cls.disk_en_locale = None
+            cls.disk_data = cls.disk_raw_data
         cls.manifest_data = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _strip_p2_case_descriptions(opt_def: dict) -> dict:
+        cleaned = copy.deepcopy(opt_def)
+        for case in cleaned.get("cases", []):
+            case.pop("description", None)
+        return cleaned
 
     def test_disk_file_matches_compiler_byte_for_byte(self) -> None:
         self.assertFalse(self.disk_bytes.startswith(b"\xef\xbb\xbf"), "resource/interface.json 严禁含 UTF-8 BOM")
         self.assertTrue(self.rendered.endswith("\n"), "resource/interface.json 必须保留尾部换行")
         # 兼容 Windows worktree core.autocrlf=true 检出的 CRLF，仍严格校验零 BOM 与零内容/空白漂移
         self.assertEqual(self.disk_bytes.replace(b"\r\n", b"\n"), self.rendered.encode("utf-8"))
+        if self.zh_locale is not None and self.en_locale is not None:
+            for fname, expected_map in (("zh-cn.json", self.zh_locale), ("en.json", self.en_locale)):
+                loc_bytes = (LOCALES_DIR / fname).read_bytes()
+                self.assertFalse(loc_bytes.startswith(b"\xef\xbb\xbf"), f"locales/{fname} 严禁含 UTF-8 BOM")
+                self.assertEqual(
+                    loc_bytes.replace(b"\r\n", b"\n"),
+                    compiler.render_locale_json(expected_map).encode("utf-8"),
+                )
         self.assertEqual(compiler.main(["--check"]), 0)
 
     def test_immutable_metadata_manifest_and_presets_alignment(self) -> None:
@@ -553,7 +581,13 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "agent",
             "global_option",
         ]
-        self.assertEqual(list(self.disk_data.keys()), list(self.baseline.keys()))
+        disk_top_keys = [k for k in self.disk_data.keys() if k != "languages"]
+        self.assertEqual(disk_top_keys, list(self.baseline.keys()))
+        if "languages" in self.disk_raw_data:
+            self.assertEqual(
+                self.disk_raw_data["languages"],
+                {"zh-CN": "./locales/zh-cn.json", "en": "./locales/en.json"},
+            )
         for key in immutable_keys:
             self.assertEqual(
                 self.disk_data[key],
@@ -705,11 +739,15 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(set(base_opts.keys()) - set(disk_opts.keys()), EXPECTED_REMOVED_OPTIONS)
         self.assertEqual(set(disk_opts.keys()) - set(base_opts.keys()), EXPECTED_ADDED_OPTIONS)
 
-        # 未变更基线选项必须 100% 深度相等
+        # 未变更基线选项必须 100% 深度相等（P2 允许注入 cases[].description，比对基线前仅剥离该新增说明字段）
         unchanged_keys = set(base_opts.keys()) - EXPECTED_REMOVED_OPTIONS - EXPECTED_MODIFIED_OPTIONS
         self.assertEqual(len(unchanged_keys), len(base_opts) - len(EXPECTED_REMOVED_OPTIONS) - len(EXPECTED_MODIFIED_OPTIONS))
         for opt_key in sorted(unchanged_keys):
-            self.assertEqual(disk_opts[opt_key], base_opts[opt_key], f"基线选项 {opt_key} 发生意外漂移")
+            self.assertEqual(
+                self._strip_p2_case_descriptions(disk_opts[opt_key]),
+                base_opts[opt_key],
+                f"基线选项 {opt_key} 发生意外漂移",
+            )
 
         # 咬钩图标文案清理后的 6 个选项：仅允许 description 更新为「黄钩咬钩图标」，其余结构逐字段等价
         for opt_key in (
@@ -723,7 +761,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
             self.assertIn("黄钩咬钩图标", disk_opts[opt_key]["description"])
             self.assertNotIn("黄圈", disk_opts[opt_key]["description"])
             self.assertNotIn("咬钩金光", disk_opts[opt_key]["description"])
-            reverted_opt = copy.deepcopy(disk_opts[opt_key])
+            reverted_opt = self._strip_p2_case_descriptions(disk_opts[opt_key])
             reverted_opt["description"] = base_opts[opt_key]["description"]
             self.assertEqual(reverted_opt, base_opts[opt_key], f"选项 {opt_key} 非描述字段发生意外漂移")
 
@@ -731,7 +769,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         for prefix in ("AutoReel", "BazaarFish", "CoastalFish", "Fishing", "PondFish", "RiverFish"):
             opt_key = f"{prefix}_AutoEat"
             sub_opt = f"{prefix}_AutoRefillFoodBag"
-            reverted_eat = copy.deepcopy(disk_opts[opt_key])
+            reverted_eat = self._strip_p2_case_descriptions(disk_opts[opt_key])
             on_cases = [c for c in reverted_eat["cases"] if c["name"] == "on"]
             self.assertEqual(len(on_cases), 1)
             self.assertEqual(on_cases[0].pop("option", None), [sub_opt])
@@ -1483,6 +1521,128 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 {},
                 opt_name="Bad_Opt",
             )
+
+    def test_pi_v2_i18n_overlay_and_case_descriptions_sandbox(self) -> None:
+        """隔离沙箱验证 PI V2 languages + $key + locales/{zh-cn,en}.json + cases[].description 编译与校验。"""
+        base = compiler.build_interface_dict(SRC_DIR)
+        synthetic_en: dict = {
+            "schema_version": 1,
+            "groups": {
+                g["name"]: {"label": f"Group {g['name']}", "description": f"Group desc {g['name']}"}
+                for g in base["group"]
+            },
+            "tasks": {
+                t["name"]: {"label": f"Task {t['name']}", "description": f"Task desc {t['name']}"}
+                for t in base["task"]
+            },
+            "presets": {
+                p["name"]: {"label": f"Preset {p['name']}", "description": f"Preset desc {p['name']}"}
+                for p in base["preset"]
+            },
+            "options": {
+                on: {"label": f"Option {on}", "description": f"Option desc {on}"}
+                for on in base["option"]
+            },
+            "case_labels": {},
+            "input_labels": {},
+        }
+        for idx, lbl in enumerate(
+            sorted({c.get("label", "") for od in base["option"].values() for c in od.get("cases", []) if c.get("label")})
+        ):
+            synthetic_en["case_labels"][lbl] = f"CaseLabel{idx}"
+        for idx, lbl in enumerate(
+            sorted({i.get("label", "") for od in base["option"].values() for i in od.get("inputs", []) if i.get("label")})
+        ):
+            synthetic_en["input_labels"][lbl] = f"InputLabel{idx}"
+
+        synthetic_case_descs = {
+            "schema_version": 1,
+            "cases": {
+                "Fishing_CastStrategy": {
+                    "v040_adaptive": {
+                        "zh": "默认全时段自适应策略，自动随昼夜微调抛竿力度。",
+                        "en": "Default all-day adaptive cast strategy with automatic day-night scaling.",
+                    }
+                }
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            i18n_dir = tmp_root / "i18n"
+            i18n_dir.mkdir(parents=True, exist_ok=True)
+            (i18n_dir / "en_overlay.json").write_text(
+                json.dumps(synthetic_en, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            (i18n_dir / "case_descriptions.json").write_text(
+                json.dumps(synthetic_case_descs, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            out_iface = tmp_root / "out" / "interface.json"
+            out_locales = tmp_root / "out" / "locales"
+
+            rc_build = compiler.main(
+                ["--src", str(SRC_DIR), "--out", str(out_iface), "--i18n-dir", str(i18n_dir)]
+            )
+            self.assertEqual(0, rc_build)
+            rc_check = compiler.main(
+                ["--src", str(SRC_DIR), "--out", str(out_iface), "--i18n-dir", str(i18n_dir), "--check"]
+            )
+            self.assertEqual(0, rc_check)
+
+            compiled_doc = json.loads(out_iface.read_text(encoding="utf-8"))
+            zh_map = json.loads((out_locales / "zh-cn.json").read_text(encoding="utf-8"))
+            en_map = json.loads((out_locales / "en.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(
+                {"zh-CN": "./locales/zh-cn.json", "en": "./locales/en.json"},
+                compiled_doc["languages"],
+            )
+            self.assertEqual(set(zh_map.keys()), set(en_map.keys()))
+            self.assertEqual(
+                "$option.Fishing_CastStrategy.case.v040_adaptive.description",
+                compiled_doc["option"]["Fishing_CastStrategy"]["cases"][-1]["description"],
+            )
+            self.assertEqual(
+                "Default all-day adaptive cast strategy with automatic day-night scaling.",
+                en_map["option.Fishing_CastStrategy.case.v040_adaptive.description"],
+            )
+            # welcome 保持直出，兼容 TelemetryBoundaryTest
+            self.assertTrue(compiled_doc["welcome"][0].startswith("## 免费开源声明"))
+            # 英文 locale 零中文残留且零 URL
+            for k, v in en_map.items():
+                self.assertIsNone(compiler._CJK_PATTERN.search(v), f"en locale 残留中文: {k}={v!r}")
+                self.assertIsNone(compiler._URL_PATTERN.search(v), f"en locale 含 URL: {k}={v!r}")
+
+            # 篡改 locale 文件必须触发 --check 失败
+            (out_locales / "en.json").write_text("{}\n", encoding="utf-8")
+            self.assertEqual(
+                1,
+                compiler.main(
+                    ["--src", str(SRC_DIR), "--out", str(out_iface), "--i18n-dir", str(i18n_dir), "--check"]
+                ),
+            )
+
+            # 不存在的选项/分支名必须被编译期拦截
+            bad_cases = {"schema_version": 1, "cases": {"NonExistent_Option": {"on": {"zh": "a", "en": "b"}}}}
+            (i18n_dir / "case_descriptions.json").write_text(json.dumps(bad_cases), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                compiler.build_interface_bundle(SRC_DIR, i18n_dir=i18n_dir)
+
+    def test_real_repo_i18n_locales_when_overlay_present(self) -> None:
+        if not (I18N_DIR / "en_overlay.json").is_file():
+            self.skipTest("config/docs_src/i18n/en_overlay.json not yet populated")
+        self.assertIsNotNone(self.disk_zh_locale)
+        self.assertIsNotNone(self.disk_en_locale)
+        self.assertEqual(set(self.disk_zh_locale.keys()), set(self.disk_en_locale.keys()))
+        refs = compiler._collect_dollar_refs(self.disk_raw_data)
+        self.assertEqual(refs, set(self.disk_zh_locale.keys()))
+        for k, v in self.disk_en_locale.items():
+            self.assertIsNone(compiler._CJK_PATTERN.search(v), f"resource/locales/en.json 残留中文: {k}={v!r}")
+            self.assertIsNone(compiler._URL_PATTERN.search(v), f"resource/locales/en.json 含 URL: {k}={v!r}")
+        for k, v in self.disk_zh_locale.items():
+            self.assertIsNone(compiler._URL_PATTERN.search(v), f"resource/locales/zh-cn.json 含 URL: {k}={v!r}")
 
 
 if __name__ == "__main__":

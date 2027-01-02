@@ -177,10 +177,75 @@ class BuildDocsSsotTests(unittest.TestCase):
                 dst = sandbox / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO_ROOT / rel, dst)
+            if (REPO_ROOT / "resource" / "locales").is_dir():
+                shutil.copytree(REPO_ROOT / "resource" / "locales", sandbox / "resource" / "locales")
             shutil.copytree(REPO_ROOT / "config" / "interface_src", sandbox / "config" / "interface_src")
 
             errors_dir = sandbox / "config" / "docs_src" / "errors"
             _populate_synthetic_errors_dir(errors_dir, catalog)
+
+            wb_dir = sandbox / "config" / "docs_src" / "workbenches"
+            wb_dir.mkdir(parents=True, exist_ok=True)
+            (wb_dir / "workbenches.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "workbenches": [
+                            {
+                                "id": "aggregator",
+                                "docSlug": "manual",
+                                "docAnchor": "plaza",
+                                "zh": {
+                                    "title": "多服广场聚合",
+                                    "summary": "查看跨服集市报价与路线。",
+                                    "steps": ["打开广场页", "刷新报价"],
+                                    "pitfalls": ["无网时仅展示本地缓存"],
+                                },
+                                "en": {
+                                    "title": "Multi-server Plaza Hub",
+                                    "summary": "Browse cross-server market quotes and routes.",
+                                    "steps": ["Open Plaza tab", "Refresh quotes"],
+                                    "pitfalls": ["Offline mode shows cached data only"],
+                                },
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (wb_dir / "help_scenes.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "scenes": [
+                            {
+                                "id": "quick_start",
+                                "docSlug": "setup-backends",
+                                "actionType": "OPEN_WIZARD",
+                                "zh": {
+                                    "title": "90 秒快速上手",
+                                    "summary": "三步完成后端配权与首套预设启动。",
+                                    "steps": ["选择 Shizuku 或 Root 后端", "套用预设启动"],
+                                    "tips": ["按音量减键随时急停"],
+                                },
+                                "en": {
+                                    "title": "90s Quick Start",
+                                    "summary": "Pick a backend and run your first preset in 3 steps.",
+                                    "steps": ["Choose Shizuku or Root", "Apply a preset and start"],
+                                    "tips": ["Press Volume Down for emergency stop"],
+                                },
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
 
             rc_gen = ssot.main(["--repo-root", str(sandbox)])
             self.assertEqual(0, rc_gen)
@@ -226,12 +291,21 @@ class BuildDocsSsotTests(unittest.TestCase):
             self.assertEqual(8, help_obj["counts"]["groups"])
             self.assertEqual(8, help_obj["counts"]["presets"])
             self.assertEqual(87, help_obj["counts"]["observability_errors"])
+            self.assertEqual(1, help_obj["counts"]["workbenches"])
+            self.assertEqual(1, help_obj["counts"]["help_scenes"])
+            self.assertEqual("aggregator", help_obj["workbenches"][0]["id"])
+            self.assertEqual("quick_start", help_obj["help_scenes"][0]["id"])
+            self.assertEqual("OPEN_WIZARD", help_obj["help_scenes"][0]["actionType"])
 
-            # 校验 tasks.md 包含 8 分组与公共模板去重统计
+            # 校验 tasks.md 包含 8 分组与公共模板去重统计且无未物化 $key 残留
             tasks_zh = (sandbox / "docs/zh/reference/tasks.md").read_text(encoding="utf-8")
+            tasks_en = (sandbox / "docs/en/reference/tasks.md").read_text(encoding="utf-8")
             self.assertIn("PetitFixedFishing", tasks_zh)
             self.assertIn("footprints_suite", tasks_zh)
             self.assertIn("fishing_cast_strategy", tasks_zh)
+            self.assertNotIn("$task.", tasks_zh)
+            self.assertNotIn("$task.", tasks_en)
+            self.assertNotIn("$option.", tasks_en)
 
             # 校验制造漂移时 --check 返回非 0
             help_path.write_text(help_raw + "\n", encoding="utf-8", newline="\n")
@@ -271,6 +345,97 @@ class BuildDocsSsotTests(unittest.TestCase):
             sc_path.write_text(json.dumps(sc_doc, ensure_ascii=False), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "冲突"):
                 ssot.load_and_validate_errors(errors_dir, catalog)
+
+    def test_workbenches_and_help_scenes_validation_gates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wb_dir = Path(tmp) / "workbenches"
+            wb_dir.mkdir(parents=True, exist_ok=True)
+
+            # 1) URL 注入拦截
+            (wb_dir / "workbenches.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "workbenches": [
+                            {
+                                "id": "home",
+                                "docSlug": "manual",
+                                "zh": {"title": "首页", "summary": "见 https://petitmeow.cn", "steps": ["步骤"], "pitfalls": []},
+                                "en": {"title": "Home", "summary": "Overview", "steps": ["Step"], "pitfalls": []},
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "URL"):
+                ssot.load_and_validate_workbenches(wb_dir)
+
+            # 2) 英文残留中文拦截
+            (wb_dir / "workbenches.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "workbenches": [
+                            {
+                                "id": "home",
+                                "docSlug": "manual",
+                                "zh": {"title": "首页", "summary": "摘要", "steps": ["步骤"], "pitfalls": []},
+                                "en": {"title": "Home 首页", "summary": "Overview", "steps": ["Step"], "pitfalls": []},
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "残留中文"):
+                ssot.load_and_validate_workbenches(wb_dir)
+
+            # 3) help_scenes 非法 actionType 拦截
+            (wb_dir / "workbenches.json").unlink()
+            (wb_dir / "help_scenes.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "scenes": [
+                            {
+                                "id": "quick_start",
+                                "docSlug": "setup-backends",
+                                "actionType": "FAKE_ACTION",
+                                "zh": {"title": "上手", "summary": "摘要", "steps": ["步骤"], "tips": []},
+                                "en": {"title": "Start", "summary": "Summary", "steps": ["Step"], "tips": []},
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "actionType"):
+                ssot.load_and_validate_workbenches(wb_dir)
+
+    def test_materialize_interface_for_lang_resolves_pi_v2_dollar_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pi_root = Path(tmp) / "resource"
+            locales_dir = pi_root / "locales"
+            locales_dir.mkdir(parents=True, exist_ok=True)
+            (locales_dir / "zh-cn.json").write_text(
+                json.dumps({"task.t1.label": "定点钓鱼", "task.t1.desc": "原地自动钓鱼"}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (locales_dir / "en.json").write_text(
+                json.dumps({"task.t1.label": "Fixed Fishing", "task.t1.desc": "Stationary auto fishing"}),
+                encoding="utf-8",
+            )
+            iface = {
+                "interface_version": 2,
+                "languages": {"zh-CN": "./locales/zh-cn.json", "en": "./locales/en.json"},
+                "task": [{"name": "T1", "label": "$task.t1.label", "description": "$task.t1.desc"}],
+            }
+            zh_mat = ssot.materialize_interface_for_lang(pi_root, iface, lang="zh")
+            en_mat = ssot.materialize_interface_for_lang(pi_root, iface, lang="en")
+            self.assertEqual("定点钓鱼", zh_mat["task"][0]["label"])
+            self.assertEqual("Fixed Fishing", en_mat["task"][0]["label"])
+            self.assertEqual("Stationary auto fishing", en_mat["task"][0]["description"])
 
     def test_real_repo_ssot_zero_drift_when_dictionary_present(self) -> None:
         errors_dir = REPO_ROOT / "config" / "docs_src" / "errors"

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.creatures
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -237,6 +238,7 @@ fun CreatureWorkbenchScreen(
                             )
                         }
                     }
+                    PetitHelpButton(workbenchId = "creatures")
                 },
             )
         },

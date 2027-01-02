@@ -33,7 +33,10 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-MAX_HELP_INDEX_GZIP_BYTES = 30 * 1024
+MAX_HELP_INDEX_GZIP_BYTES = 48 * 1024
+CJK_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+ANCHOR_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 DOMAIN_ORDER: tuple[str, ...] = (
     "runtime",
@@ -65,6 +68,7 @@ VALID_ACTION_TYPES: tuple[str, ...] = (
     "NONE",
 )
 VALID_ACTION_TYPE_SET = frozenset(VALID_ACTION_TYPES)
+VALID_HELP_SCENE_ACTION_SET = VALID_ACTION_TYPE_SET | frozenset({"OPEN_WIZARD"})
 
 VALID_SEVERITIES = frozenset({"info", "warn", "error", "critical"})
 
@@ -765,21 +769,216 @@ def render_obs_error_strings_kt(
     return "\n".join(lines) + "\n"
 
 
+def load_and_validate_workbenches(workbenches_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """加载并严格校验 `config/docs_src/workbenches/workbenches.json` 与 `help_scenes.json`。
+
+    两份文件存在时自动启用并强制执行零 URL、合法 slug、双语非空、英文零中文与 ID 唯一守门；
+    尚未创建时返回空列表，保持向后兼容。
+    """
+    workbenches_out: list[dict[str, Any]] = []
+    scenes_out: list[dict[str, Any]] = []
+    if not workbenches_dir.is_dir():
+        return workbenches_out, scenes_out
+
+    wb_path = workbenches_dir / "workbenches.json"
+    if wb_path.is_file():
+        doc = _load_json_no_bom(wb_path)
+        _assert_no_urls(doc, wb_path.name)
+        if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+            raise ValueError(f"{wb_path.name}: 顶层必须为 schema_version == {SCHEMA_VERSION} 的 JSON 对象")
+        raw_list = doc.get("workbenches")
+        if not isinstance(raw_list, list) or not raw_list:
+            raise ValueError(f"{wb_path.name}: workbenches 必须为非空数组")
+        seen_ids: set[str] = set()
+        for item in raw_list:
+            if not isinstance(item, dict):
+                raise ValueError(f"{wb_path.name}: workbenches 元素必须为对象")
+            wb_id = str(item.get("id", "")).strip()
+            if not wb_id or not ID_PATTERN.fullmatch(wb_id):
+                raise ValueError(f"{wb_path.name}: 非法 workbench id={wb_id!r}")
+            if wb_id in seen_ids:
+                raise ValueError(f"{wb_path.name}: 重复 workbench id={wb_id!r}")
+            seen_ids.add(wb_id)
+
+            doc_slug = str(item.get("docSlug", "")).strip()
+            if not doc_slug or ".." in doc_slug or not SLUG_PATTERN.fullmatch(doc_slug):
+                raise ValueError(f"{wb_path.name}: workbench {wb_id} 非法 docSlug={doc_slug!r}")
+            doc_anchor = str(item.get("docAnchor", "")).strip().lstrip("#")
+            if doc_anchor and not ANCHOR_PATTERN.fullmatch(doc_anchor):
+                raise ValueError(f"{wb_path.name}: workbench {wb_id} 非法 docAnchor={doc_anchor!r}")
+
+            def _norm_wb_locale(lang_key: str) -> dict[str, Any]:
+                raw_copy = item.get(lang_key)
+                if not isinstance(raw_copy, dict):
+                    raise ValueError(f"{wb_path.name}: workbench {wb_id} 缺少 {lang_key} 对象")
+                title = raw_copy.get("title")
+                summary = raw_copy.get("summary")
+                steps = raw_copy.get("steps")
+                pitfalls = raw_copy.get("pitfalls", [])
+                if not isinstance(title, str) or not title.strip():
+                    raise ValueError(f"{wb_path.name}: {wb_id}.{lang_key}.title 不能为空")
+                if not isinstance(summary, str) or not summary.strip():
+                    raise ValueError(f"{wb_path.name}: {wb_id}.{lang_key}.summary 不能为空")
+                if not isinstance(steps, list) or not steps or any(not isinstance(s, str) or not s.strip() for s in steps):
+                    raise ValueError(f"{wb_path.name}: {wb_id}.{lang_key}.steps 必须为非空字符串数组")
+                if not isinstance(pitfalls, list) or any(not isinstance(s, str) or not s.strip() for s in pitfalls):
+                    raise ValueError(f"{wb_path.name}: {wb_id}.{lang_key}.pitfalls 必须为字符串数组")
+                out_copy = {
+                    "title": title.strip(),
+                    "summary": summary.strip(),
+                    "steps": [s.strip() for s in steps],
+                    "pitfalls": [s.strip() for s in pitfalls],
+                }
+                if lang_key == "en":
+                    for text in [out_copy["title"], out_copy["summary"], *out_copy["steps"], *out_copy["pitfalls"]]:
+                        if CJK_PATTERN.search(text):
+                            raise ValueError(f"{wb_path.name}: {wb_id}.en 不得残留中文: {text!r}")
+                return out_copy
+
+            compact_wb: dict[str, Any] = {
+                "id": wb_id,
+                "docSlug": doc_slug,
+                "zh": _norm_wb_locale("zh"),
+                "en": _norm_wb_locale("en"),
+            }
+            if doc_anchor:
+                compact_wb["docAnchor"] = doc_anchor
+            workbenches_out.append(compact_wb)
+
+    scenes_path = workbenches_dir / "help_scenes.json"
+    if scenes_path.is_file():
+        doc = _load_json_no_bom(scenes_path)
+        _assert_no_urls(doc, scenes_path.name)
+        if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+            raise ValueError(f"{scenes_path.name}: 顶层必须为 schema_version == {SCHEMA_VERSION} 的 JSON 对象")
+        raw_scenes = doc.get("help_scenes") if "help_scenes" in doc else doc.get("scenes")
+        if not isinstance(raw_scenes, list) or not raw_scenes:
+            raise ValueError(f"{scenes_path.name}: scenes / help_scenes 必须为非空数组")
+        seen_scene_ids: set[str] = set()
+        for item in raw_scenes:
+            if not isinstance(item, dict):
+                raise ValueError(f"{scenes_path.name}: scene 元素必须为对象")
+            sc_id = str(item.get("id", "")).strip()
+            if not sc_id or not ID_PATTERN.fullmatch(sc_id):
+                raise ValueError(f"{scenes_path.name}: 非法 scene id={sc_id!r}")
+            if sc_id in seen_scene_ids:
+                raise ValueError(f"{scenes_path.name}: 重复 scene id={sc_id!r}")
+            seen_scene_ids.add(sc_id)
+
+            doc_slug = str(item.get("docSlug", "")).strip()
+            if not doc_slug or ".." in doc_slug or not SLUG_PATTERN.fullmatch(doc_slug):
+                raise ValueError(f"{scenes_path.name}: scene {sc_id} 非法 docSlug={doc_slug!r}")
+            action_type = str(item.get("actionType", "NONE")).strip() or "NONE"
+            if action_type not in VALID_HELP_SCENE_ACTION_SET:
+                raise ValueError(
+                    f"{scenes_path.name}: scene {sc_id} 非法 actionType={action_type!r}，"
+                    f"允许 {sorted(VALID_HELP_SCENE_ACTION_SET)}"
+                )
+
+            def _norm_scene_locale(lang_key: str) -> dict[str, Any]:
+                raw_copy = item.get(lang_key)
+                if not isinstance(raw_copy, dict):
+                    raise ValueError(f"{scenes_path.name}: scene {sc_id} 缺少 {lang_key} 对象")
+                title = raw_copy.get("title")
+                summary = raw_copy.get("summary")
+                steps = raw_copy.get("steps")
+                tips = raw_copy.get("tips", [])
+                if not isinstance(title, str) or not title.strip():
+                    raise ValueError(f"{scenes_path.name}: {sc_id}.{lang_key}.title 不能为空")
+                if not isinstance(summary, str) or not summary.strip():
+                    raise ValueError(f"{scenes_path.name}: {sc_id}.{lang_key}.summary 不能为空")
+                if not isinstance(steps, list) or not steps or any(not isinstance(s, str) or not s.strip() for s in steps):
+                    raise ValueError(f"{scenes_path.name}: {sc_id}.{lang_key}.steps 必须为非空字符串数组")
+                if not isinstance(tips, list) or any(not isinstance(s, str) or not s.strip() for s in tips):
+                    raise ValueError(f"{scenes_path.name}: {sc_id}.{lang_key}.tips 必须为字符串数组")
+                out_copy = {
+                    "title": title.strip(),
+                    "summary": summary.strip(),
+                    "steps": [s.strip() for s in steps],
+                    "tips": [s.strip() for s in tips],
+                }
+                if lang_key == "en":
+                    for text in [out_copy["title"], out_copy["summary"], *out_copy["steps"], *out_copy["tips"]]:
+                        if CJK_PATTERN.search(text):
+                            raise ValueError(f"{scenes_path.name}: {sc_id}.en 不得残留中文: {text!r}")
+                return out_copy
+
+            scenes_out.append(
+                {
+                    "id": sc_id,
+                    "docSlug": doc_slug,
+                    "actionType": action_type,
+                    "zh": _norm_scene_locale("zh"),
+                    "en": _norm_scene_locale("en"),
+                }
+            )
+
+    return workbenches_out, scenes_out
+
+
+def materialize_interface_for_lang(
+    pi_root: Path,
+    interface_doc: dict[str, Any],
+    *,
+    lang: str,
+) -> dict[str, Any]:
+    """若 `interface.json` 启用了 PI V2 `languages` + `$key`，按目标语言物化文本字段。"""
+    languages = interface_doc.get("languages")
+    if not isinstance(languages, dict) or not languages:
+        return interface_doc
+
+    def _norm(tag: str) -> str:
+        return tag.lower().replace("_", "-")
+
+    desired = "en" if lang == "en" else "zh-cn"
+    selected_key = next((k for k in languages if _norm(k) == desired), None)
+    if selected_key is None:
+        prefix = desired.split("-", 1)[0]
+        selected_key = next((k for k in languages if _norm(k).split("-", 1)[0] == prefix), None)
+    if selected_key is None:
+        selected_key = next(iter(languages))
+
+    rel_path = str(languages[selected_key]).lstrip("./")
+    locale_path = pi_root / rel_path
+    if not locale_path.is_file():
+        raise ValueError(f"interface.json languages[{selected_key!r}] 指向的翻译文件不存在: {locale_path}")
+    locale_map = _load_json_no_bom(locale_path)
+    if not isinstance(locale_map, dict):
+        raise ValueError(f"翻译文件顶层必须为 JSON 对象: {locale_path}")
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: _walk(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        if isinstance(node, str) and node.startswith("$") and len(node) > 1:
+            key = node[1:]
+            if key not in locale_map:
+                raise ValueError(f"翻译文件 {locale_path.name} 缺少 $key: {key}")
+            return str(locale_map[key])
+        return node
+
+    return _walk(interface_doc)
+
+
 def build_help_index_payload(
     *,
     interface_doc: dict[str, Any],
     manifest_doc: dict[str, Any],
     entries: list[dict[str, Any]],
     kotlin_catalog: KotlinCatalogSnapshot,
+    workbenches: list[dict[str, Any]] | None = None,
+    help_scenes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """构建精简、剥离 `pipeline_override`、零外链且 gzip <= 30 KiB 的 `help_index.json`。
+    """构建精简、剥离 `pipeline_override`、零外链且 gzip <= 48 KiB 的 `help_index.json`。
 
     设计说明：
     - `tasks[]`/`groups[]`/`presets[]` 仅保留结构化摘要与 `option_count`（不重复抄写 `interface.json`
       中已存在的完整任务长描述与 436 项选项列表）；
     - 对已编译入 `strings_obs_generated.xml` 的 88 条 `ObservabilityErrorCode`（`userHintKey` 非空），
       省略 `help_index.json` 内重复的 `zh.hint`/`en.hint`，由 App 走强类型 `R.string.obs_*` 读取、
-      官网回退 `hint || cause`，消除 APK 重复体积并将实盘 gzip 严格压在 30 KiB 以内。
+      官网回退 `hint || cause`，消除 APK 重复体积并将实盘 gzip 严格压在 48 KiB 以内；
+    - 纳入 `workbenches[]` 与 `help_scenes[]` 供全仓工作台 `?` 速查卡、L3 离线帮助中心与统一搜索消费。
     """
     tasks_raw: list[dict[str, Any]] = interface_doc.get("task", [])
     groups_raw: list[dict[str, Any]] = interface_doc.get("group", [])
@@ -862,6 +1061,8 @@ def build_help_index_payload(
             compact_entry[lang_key] = compact_copy
         errors_out.append(compact_entry)
 
+    workbenches_out = workbenches or []
+    help_scenes_out = help_scenes or []
     mcp_obj = manifest_doc.get("mcp", {})
     payload = {
         "schema_version": SCHEMA_VERSION,
@@ -875,18 +1076,22 @@ def build_help_index_payload(
             "observability_errors": len(kotlin_catalog.entries),
             "mcp_tools": int(mcp_obj.get("tools", 0)),
             "mcp_resources": int(mcp_obj.get("resources", 0)),
+            "workbenches": len(workbenches_out),
+            "help_scenes": len(help_scenes_out),
         },
         "groups": groups_out,
         "tasks": tasks_out,
         "presets": presets_out,
         "errors": errors_out,
+        "workbenches": workbenches_out,
+        "help_scenes": help_scenes_out,
     }
     _assert_no_urls(payload, "help_index.json")
     return payload
 
 
 def render_help_index_json(payload: dict[str, Any]) -> str:
-    """确定性序列化为紧缩 UTF-8 JSON（纯 LF、零 URL、gzip <= 30 KiB 强校验）。"""
+    """确定性序列化为紧缩 UTF-8 JSON（纯 LF、零 URL、gzip <= 48 KiB 强校验）。"""
     rendered = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
     raw_bytes = rendered.encode("utf-8")
     if URL_PATTERN.search(rendered):
@@ -1022,6 +1227,7 @@ def _collect_option_provenance(
     dict[str, tuple[str, str]],
     Counter[str],
     Counter[str],
+    dict[str, str],
 ]:
     """解析 `config/interface_src/` 中 32 个模板与 4 个套件及其派生选项映射与真实复用次数。"""
     meta = _load_json_no_bom(interface_src_dir / "meta.json")
@@ -1034,6 +1240,7 @@ def _collect_option_provenance(
     provenance: dict[str, tuple[str, str]] = {}
     template_usage: Counter[str] = Counter()
     bundle_usage: Counter[str] = Counter()
+    template_sample_option: dict[str, str] = {}
 
     for rel_path in build_cfg["option_files"]:
         doc = _load_json_no_bom(interface_src_dir / rel_path)
@@ -1050,18 +1257,23 @@ def _collect_option_provenance(
                         opt_name = f"{prefix}_{suffix}"
                         provenance[opt_name] = ("bundle", b_name)
                         bundle_usage[b_name] += 1
-                        # 同步统计套件成员及覆写项内嵌的 `$use` 模板复用次数
+                        # 同步统计套件成员及覆写项内嵌的 `$use` 模板复用次数与样本选项
                         ov = overrides.get(suffix)
                         if isinstance(ov, dict) and "$use" in ov:
-                            template_usage[str(ov["$use"])] += 1
+                            tpl_used = str(ov["$use"])
+                            template_usage[tpl_used] += 1
+                            template_sample_option.setdefault(tpl_used, opt_name)
                         elif isinstance(raw_member, dict) and "$use" in raw_member:
-                            template_usage[str(raw_member["$use"])] += 1
+                            tpl_used = str(raw_member["$use"])
+                            template_usage[tpl_used] += 1
+                            template_sample_option.setdefault(tpl_used, opt_name)
             elif isinstance(value, dict) and "$use" in value:
                 tpl_name = str(value["$use"])
                 provenance[key] = ("template", tpl_name)
                 template_usage[tpl_name] += 1
+                template_sample_option.setdefault(tpl_name, key)
 
-    return templates, bundles, provenance, template_usage, bundle_usage
+    return templates, bundles, provenance, template_usage, bundle_usage, template_sample_option
 
 
 def _summarize_option_default(opt_def: dict[str, Any]) -> str:
@@ -1122,7 +1334,9 @@ def render_tasks_reference_md(
 ) -> str:
     """按 8 分组 + 32 公共模板 + 4 套件去重归类，自动生成 63 任务 / 436 选项速查文档。"""
     is_zh = lang == "zh"
-    templates, bundles, provenance, template_usage, bundle_usage = _collect_option_provenance(interface_src_dir)
+    templates, bundles, provenance, template_usage, bundle_usage, template_sample_option = _collect_option_provenance(
+        interface_src_dir
+    )
     tasks: list[dict[str, Any]] = interface_doc.get("task", [])
     groups: list[dict[str, Any]] = interface_doc.get("group", [])
     presets: list[dict[str, Any]] = interface_doc.get("preset", [])
@@ -1274,6 +1488,13 @@ def render_tasks_reference_md(
             parent = templates[tpl["$use"]]
             label = str(tpl.get("label", parent.get("label", tpl_name)))
             desc = str(parent.get("description", ""))
+        sample_opt_name = template_sample_option.get(tpl_name)
+        if not is_zh and sample_opt_name and sample_opt_name in options_map:
+            sample_opt = options_map[sample_opt_name]
+            if isinstance(sample_opt.get("label"), str) and sample_opt["label"]:
+                label = sample_opt["label"]
+            if isinstance(sample_opt.get("description"), str) and sample_opt["description"]:
+                desc = sample_opt["description"]
         lines.append(
             f"| `{tpl_name}` | {_md_escape_cell(label)} | `{kind}` | "
             f"{template_usage.get(tpl_name, 0)} | {_md_escape_cell(desc)} |"
@@ -1395,16 +1616,22 @@ def compile_ssot_outputs(
     repo_root: Path,
     *,
     errors_dir: Path | None = None,
+    workbenches_dir: Path | None = None,
 ) -> tuple[dict[Path, str], dict[str, Any]]:
     """在内存中确定性编译全部 SSOT 产物，返回 `(path -> utf8_text, stats)`。"""
     resolved_errors_dir = errors_dir or (repo_root / "config" / "docs_src" / "errors")
+    resolved_workbenches_dir = workbenches_dir or (repo_root / "config" / "docs_src" / "workbenches")
     kotlin_catalog = extract_kotlin_observability_catalog(repo_root)
     entries, hint_strings, action_strings = load_and_validate_errors(resolved_errors_dir, kotlin_catalog)
+    workbenches, help_scenes = load_and_validate_workbenches(resolved_workbenches_dir)
 
-    interface_doc = _load_json_no_bom(repo_root / "resource" / "interface.json")
-    manifest_doc = _load_json_no_bom(repo_root / "resource" / "manifest.json")
+    pi_root = repo_root / "resource"
+    raw_interface_doc = _load_json_no_bom(pi_root / "interface.json")
+    zh_interface_doc = materialize_interface_for_lang(pi_root, raw_interface_doc, lang="zh")
+    en_interface_doc = materialize_interface_for_lang(pi_root, raw_interface_doc, lang="en")
+    manifest_doc = _load_json_no_bom(pi_root / "manifest.json")
     interface_src_dir = repo_root / "config" / "interface_src"
-    version = str(manifest_doc.get("version", interface_doc.get("version", ""))).strip()
+    version = str(manifest_doc.get("version", zh_interface_doc.get("version", ""))).strip()
 
     xml_zh = render_obs_strings_xml(hint_strings, action_strings, lang="zh")
     xml_en = render_obs_strings_xml(hint_strings, action_strings, lang="en")
@@ -1415,22 +1642,24 @@ def compile_ssot_outputs(
         kotlin_catalog=kotlin_catalog,
     )
     help_payload = build_help_index_payload(
-        interface_doc=interface_doc,
+        interface_doc=zh_interface_doc,
         manifest_doc=manifest_doc,
         entries=entries,
         kotlin_catalog=kotlin_catalog,
+        workbenches=workbenches,
+        help_scenes=help_scenes,
     )
     help_json = render_help_index_json(help_payload)
     err_md_zh = render_error_codes_md(entries, version=version, kotlin_catalog=kotlin_catalog, lang="zh")
     err_md_en = render_error_codes_md(entries, version=version, kotlin_catalog=kotlin_catalog, lang="en")
     tasks_md_zh = render_tasks_reference_md(
-        interface_doc=interface_doc,
+        interface_doc=zh_interface_doc,
         interface_src_dir=interface_src_dir,
         version=version,
         lang="zh",
     )
     tasks_md_en = render_tasks_reference_md(
-        interface_doc=interface_doc,
+        interface_doc=en_interface_doc,
         interface_src_dir=interface_src_dir,
         version=version,
         lang="en",
@@ -1458,6 +1687,8 @@ def compile_ssot_outputs(
         "tasks": help_payload["counts"]["tasks"],
         "options": help_payload["counts"]["options"],
         "presets": help_payload["counts"]["presets"],
+        "workbenches": help_payload["counts"]["workbenches"],
+        "help_scenes": help_payload["counts"]["help_scenes"],
         "help_index_raw_bytes": len(help_raw_bytes),
         "help_index_gzip_bytes": len(help_gzip_bytes),
     }
@@ -1482,6 +1713,12 @@ def main(argv: list[str] | None = None) -> int:
         help="错误码 JSON 源目录（默认 <repo-root>/config/docs_src/errors）",
     )
     parser.add_argument(
+        "--workbenches-dir",
+        type=Path,
+        default=None,
+        help="工作台与离线场景 JSON 源目录（默认 <repo-root>/config/docs_src/workbenches）",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="仅校验磁盘目标文件与编译结果零漂移，不写盘",
@@ -1490,7 +1727,11 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = args.repo_root.resolve()
 
     try:
-        outputs, stats = compile_ssot_outputs(repo_root, errors_dir=args.errors_dir)
+        outputs, stats = compile_ssot_outputs(
+            repo_root,
+            errors_dir=args.errors_dir,
+            workbenches_dir=args.workbenches_dir,
+        )
     except Exception as exc:
         print(f"[FAIL] SSOT 编译校验失败: {exc}", file=sys.stderr)
         return 1
@@ -1521,6 +1762,7 @@ def main(argv: list[str] | None = None) -> int:
             f"[OK] SSOT 零漂移校验通过 ({stats['catalog_codes']} 观测码 / {stats['total_errors']} 总错误码 / "
             f"{stats['user_hint_keys']} userHintKey / {stats['next_action_keys']} nextActionKey / "
             f"{stats['tasks']} 任务 / {stats['options']} 选项 / "
+            f"{stats['workbenches']} 工作台 / {stats['help_scenes']} 场景 / "
             f"help_index.json raw={stats['help_index_raw_bytes']}B gzip={stats['help_index_gzip_bytes']}B)"
         )
         return 0
@@ -1534,6 +1776,7 @@ def main(argv: list[str] | None = None) -> int:
         f"[OK] 已生成 {len(outputs)} 份 SSOT 产物 ({stats['catalog_codes']} 观测码 / {stats['total_errors']} 总错误码 / "
         f"{stats['user_hint_keys']} userHintKey / {stats['next_action_keys']} nextActionKey / "
         f"{stats['tasks']} 任务 / {stats['options']} 选项 / "
+        f"{stats['workbenches']} 工作台 / {stats['help_scenes']} 场景 / "
         f"help_index.json raw={stats['help_index_raw_bytes']}B gzip={stats['help_index_gzip_bytes']}B)"
     )
     return 0

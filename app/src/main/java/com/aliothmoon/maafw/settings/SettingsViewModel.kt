@@ -391,6 +391,10 @@ class SettingsViewModel(
         base.copy(autoFetchAnnouncements = autoFetchAnnouncements)
     }.combine(appSettings.virtualDisplayBackend) { base, virtualDisplayBackend ->
         base.copy(virtualDisplayBackend = virtualDisplayBackend)
+    }.combine(appSettings.loaded) { base, loaded ->
+        base.copy(settingsLoaded = loaded)
+    }.combine(appSettings.firstRunWizardCompleted) { base, wizardCompleted ->
+        base.copy(firstRunWizardCompleted = wizardCompleted)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -675,6 +679,10 @@ class SettingsViewModel(
 
             is SettingsIntent.SetVolumeKeyEmergencyStop -> viewModelScope.launch {
                 appSettings.setVolumeKeyEmergencyStop(intent.enabled)
+            }
+
+            is SettingsIntent.SetFirstRunWizardCompleted -> viewModelScope.launch {
+                appSettings.setFirstRunWizardCompleted(intent.completed)
             }
 
             SettingsIntent.ResetAllDefaults -> {

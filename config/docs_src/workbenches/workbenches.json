@@ -1,0 +1,447 @@
+{
+  "schema_version": 1,
+  "workbenches": [
+    {
+      "id": "home",
+      "docSlug": "setup-backends",
+      "docAnchor": "",
+      "zh": {
+        "title": "首页与后端状态",
+        "summary": "查看后端连接状态、切换前后台运行模式，并速览今日收获与公告。",
+        "steps": ["在权限卡片确认 Shizuku、Root 或无障碍已就绪。", "选择后台虚拟屏（1280x720）或前台模式。", "点收获卡片看效率，或切到任务页启动预设。"],
+        "pitfalls": ["关闭系统智能分辨率，并将游戏内 UI 缩进调为 0。", "小米/vivo 需开 USB 调试（安全设置），OPPO 系需勾选禁止权限监控。"]
+      },
+      "en": {
+        "title": "Home & Backend Status",
+        "summary": "Check backend readiness, switch run mode, and view today's harvest summary.",
+        "steps": ["Confirm Shizuku, Root, or Accessibility is connected.", "Select background virtual display (1280x720) or foreground mode.", "Tap Harvest Stats for reports or open Tasks to run a preset."],
+        "pitfalls": ["Turn off OEM smart resolution and set in-game UI inset to 0.", "Enable USB debugging (Security settings) on Xiaomi/vivo or Disable permission monitoring on OPPO/OnePlus/realme."]
+      }
+    },
+    {
+      "id": "tasks",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "任务队列与实时预览",
+        "summary": "选用 8 套预设、编排 63 项任务队列，并管理实时预览与运行日志。",
+        "steps": ["在顶部选预设或勾选要串联运行的任务。", "点任务右侧齿轮调单任务参数，按需确认顶部全局区服。", "点开始启动；运行中按音量减键可立即急停并释放触点。"],
+        "pitfalls": ["后台挂机请将「启动并进入星布谷地」（PetitStartApp）排在队列首位。", "挂稳后可在快捷选项打开「关闭实时预览」降温省电。"]
+      },
+      "en": {
+        "title": "Task Queue & Live Preview",
+        "summary": "Load 8 presets, arrange 63 tasks, and monitor live preview and logs.",
+        "steps": ["Pick a preset at the top or check tasks to chain.", "Tap a task's gear icon to tune options and verify global server.", "Tap Start; press Volume Down anytime for emergency stop."],
+        "pitfalls": ["Put PetitStartApp first in background queues to pull the game into the virtual display.", "Enable Disable live preview under Options once stable to cut heat."]
+      }
+    },
+    {
+      "id": "schedule",
+      "docSlug": "setup-backends",
+      "docAnchor": "",
+      "zh": {
+        "title": "定时排班与唤醒解锁",
+        "summary": "按时间或周期自动唤醒设备执行指定方案，支持解锁手势与前台应用避让。",
+        "steps": ["新建规则，设置触发时间、周期与绑定方案。", "点右上角「唤醒解锁」录制滑动手势或填入锁屏 PIN。", "在「应用黑名单」勾选日常应用，防止用手机时后台抢跑。"],
+        "pitfalls": ["前台无障碍仅支持到点提醒，自动开跑需 Shizuku 或 Root 后台模式。", "请为星布喵与游戏开启电池「无限制」及自启动权限。"]
+      },
+      "en": {
+        "title": "Schedules & Wake Unlock",
+        "summary": "Wake the device on schedule to run a profile with unlock and app avoidance.",
+        "steps": ["Create a rule with trigger time, repeat days, and target profile.", "Configure swipe gesture or PIN in Wake & Unlock.", "Pick active apps in App Blacklist to defer runs while using your phone."],
+        "pitfalls": ["Accessibility supports reminders only; unattended runs require Shizuku or Root.", "Grant Unrestricted battery and Auto-start to both PetitMeow and the game."]
+      }
+    },
+    {
+      "id": "calibration",
+      "docSlug": "calibration-guide",
+      "docAnchor": "",
+      "zh": {
+        "title": "实机 51 槽位校准",
+        "summary": "为异形屏前台模式微调 18 个点位与 33 个识别框，结果存于 overrides/。",
+        "steps": ["站在主世界干净画面抓拍或载入本地原图。", "先跑单帧「四角自动校准」对齐安全区缩进。", "仅对仍偏的槽位手动拖框保存，支持导出 .zip 校准包。"],
+        "pitfalls": ["默认 1280x720 后台虚拟屏无挖孔缩进，无需手动校准。", "抓拍前关闭护眼偏色并确认游戏内 UI 缩进为 0。"]
+      },
+      "en": {
+        "title": "Live 51-Slot Calibration",
+        "summary": "Adjust 18 touch points and 33 ROIs for notched foreground screens under overrides/.",
+        "steps": ["Capture a clean overworld HUD frame or load a raw screenshot.", "Run 1-frame 4-corner auto-calibration first to align safe insets.", "Drag remaining offset slots manually and save or export as .zip."],
+        "pitfalls": ["Default 1280x720 background virtual displays need zero manual calibration.", "Disable eye-comfort filters and set in-game UI inset to 0 before capture."]
+      }
+    },
+    {
+      "id": "diagnostics",
+      "docSlug": "troubleshooting",
+      "docAnchor": "",
+      "zh": {
+        "title": "运行诊断与错误排查",
+        "summary": "查看最近场次的结构化错误码、自愈动作、阶段耗时与脱敏现场截图。",
+        "steps": ["在摘要页查看主错误码原因与排查步骤。", "点建议动作按钮直达对应授权、显示设置或任务参数。", "未解决时用「导出日志」打包脱敏诊断压缩包反馈。"],
+        "pitfalls": ["诊断截图已自动涂黑右下角 UID；若附带手机截屏请先手动打码 UID。"]
+      },
+      "en": {
+        "title": "Run Diagnostics",
+        "summary": "Inspect structured error codes, recovery actions, timings, and redacted screenshots.",
+        "steps": ["Check Summary for the primary error code, cause, and steps.", "Tap the action button to jump to permissions, display settings, or task options.", "Use Export logs to bundle a redacted diagnostic archive if unresolved."],
+        "pitfalls": ["Diagnostic captures mask UIDs automatically; redact manual phone screenshots yourself before sharing."]
+      }
+    },
+    {
+      "id": "island_map",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "岛屿地图编辑器",
+        "summary": "编辑本地岛屿缓存地图，支持单树改标、黑白名单框选、修路笔刷与地图导入导出。",
+        "steps": ["首次先跑「初始化岛屿地图」（PetitIslandMapInit）建立缓存。", "点选单树切换强砍/排除，或拖框划定仅砍白名单与跳过黑名单。", "日常刷果跑「增量更新岛屿地图」即可保留全部手绘圈选。"],
+        "pitfalls": ["悬浮小地图仅支持 Shizuku 或 Root 后台虚拟屏，无障碍模式不可用。"]
+      },
+      "en": {
+        "title": "Island Map Editor",
+        "summary": "Edit cached island maps with tree tags, whitelist/blacklist zones, and .zip backups.",
+        "steps": ["Run Initialize Island Map (PetitIslandMapInit) once to build the cache.", "Tap trees to include/exclude or drag whitelist and blacklist zones.", "Run Incremental Island Map Update daily to refresh fruit while keeping zones."],
+        "pitfalls": ["Floating minimap requires an active Shizuku or Root virtual display."]
+      }
+    },
+    {
+      "id": "blueprint",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "星球蓝图包管理与画布",
+        "summary": "管理 overrides/blueprints/ 下的蓝图包，批量替换路砖与白线印花并预演差分。",
+        "steps": ["导入蓝图 JSON/ZIP 或像素画，升级与热更时自动保留。", "打开画布在 29 种路砖与 15 种白线印花间一键替换材质。", "回任务页运行「星球蓝图自动建设」，先干跑预演再分批施工。"],
+        "pitfalls": ["建设任务默认锁在 dry_run 只读预演（零触控）；实机施工前须确认岛型与当前账号一致。"]
+      },
+      "en": {
+        "title": "Planet Blueprint Packs",
+        "summary": "Manage blueprints under overrides/blueprints/, swap road materials, and preview diffs.",
+        "steps": ["Import a blueprint JSON/ZIP or pixel-art CSV.", "Batch-replace across 29 road tiles and 15 white-line prints on the canvas.", "Run Planet Blueprint Auto-Build in dry_run first before batched building."],
+        "pitfalls": ["Auto-build defaults to zero-touch dry_run; verify island template match before live construction."]
+      }
+    },
+    {
+      "id": "aggregator",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "多服聚合站广场",
+        "summary": "浏览国服与 Gameta 四服的格连商店、菜价、花卉、寄卖与求购，支持一键飞岛。",
+        "steps": ["在顶栏切换区服与频道检索商品或高价菜。", "加购物清单自动高亮今日在售卖家，或按需查菜价提醒。", "点卡片复制星码或直接启动「星码拜访」（PetitVisitStarCode）。"],
+        "pitfalls": ["扫店与分享图离线 OCR 仅生成本地草稿，不会静默上传，需你核对后手点发布。"]
+      },
+      "en": {
+        "title": "Aggregator Plaza",
+        "summary": "Browse CN and Gameta feeds for Glenn Shop, Crop Prices, Flowers, Consignment, and Wanted.",
+        "steps": ["Switch server region and channel in the top bar.", "Add items to Shopping List to highlight active sellers or check crop alerts.", "Copy a Star Code or launch Star Code Visit (PetitVisitStarCode) in one tap."],
+        "pitfalls": ["Shop scans and offline share-image OCR create local drafts only; nothing uploads until you confirm."]
+      }
+    },
+    {
+      "id": "cooking",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "菜谱工作台与料理处置",
+        "summary": "筛选 165 道菜谱净利，设螃蟹护栏与鱼类逐星留底，下发做菜与格连卖菜预选方案。",
+        "steps": ["在「背包与策略」扫描食材库存，设好螃蟹护栏、1-3 星留鱼与禁用食材。", "勾选仅看库存可做，按体力或净利排序并写入「自动烹饪」计划。", "在「料理处置」先扫价再下发格连预选方案。"],
+        "pitfalls": ["写入计划前需确保当前激活方案已添加「自动烹饪」且未处于运行锁定中。", "格连料理预选硬锁不点出售按钮，勾完后需你手动确认出售。"]
+      },
+      "en": {
+        "title": "Recipe Workbench",
+        "summary": "Filter 165 recipes, set crab and fish-star reserves, and push cooking or dish-preselect plans.",
+        "steps": ["Scan pantry stock in Backpack & Policy and set crab and 1-3 star fish reserves.", "Filter Craftable Now, sort by stamina or profit, and write to Auto Cooking.", "Scan dish prices in Dish Disposal before pushing Glenn preselection."],
+        "pitfalls": ["Add Auto Cooking (PetitAutoCooking) to your unlocked active profile before writing a plan.", "Glenn preselection never taps Sell; review checked dishes and confirm manually."]
+      }
+    },
+    {
+      "id": "flower_dye",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "杂交种花与染色工作台",
+        "summary": "求解杂交路线与最优花圃排阵，支持一键下发自动摆花及反查 10 色染发配方。",
+        "steps": ["选目标花色与花圃尺寸（最大 15x15）生成排阵方案。", "游戏进入种花或装修视角后，下发给「自动花朵摆阵」（PetitFlowerPlacement）。", "切到染色页按目标发色反查最低成本原花组合。"],
+        "pitfalls": ["启动自动摆花前请先清空花圃地块并确认背包原花库存充足。"]
+      },
+      "en": {
+        "title": "Hybrid Flower & Hair Dye",
+        "summary": "Solve hybrid plot layouts, dispatch auto placement, and look up 10-color hair dyes.",
+        "steps": ["Pick target hybrid colors and plot size (up to 15x15) to solve a layout.", "Enter planting/build mode in-game and dispatch to Auto Flower Placement.", "Use the Hair Dye tab to find lowest-cost flower pairs by dye color."],
+        "pitfalls": ["Clear the flowerbed and verify plant stock in your backpack before auto placement."]
+      }
+    },
+    {
+      "id": "shop_bazaar",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "星空街市助手",
+        "summary": "查看未来 14 天街市轮换日历（06:00 刷新）、试算收购收益并离线 OCR 解析分享图。",
+        "steps": ["按 14 天轮换日历提前准备当期街市提交物。", "在梗力收购面板对比单价收益。", "选官方菜市或格连分享图执行本机离线 OCR 提取价格。"],
+        "pitfalls": ["离线 OCR 不联网，但要求原版分享图保留完整顶栏且未过期。"]
+      },
+      "en": {
+        "title": "Galactic Bazaar Helper",
+        "summary": "Check the 14-day bazaar rotation (06:00 reset), compare returns, and OCR share images offline.",
+        "steps": ["Review upcoming 14-day rotation events to prepare turn-in items.", "Compare item returns in the acquisition calculator.", "Import official market or Glenn share images for offline OCR parsing."],
+        "pitfalls": ["Share images stay on device but must keep an intact official header and valid timestamp."]
+      }
+    },
+    {
+      "id": "compost",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "配肥箱倒计时",
+        "summary": "规划氮磷钾（N-P-K）配肥材料，管理多桶独立倒计时并在熟成时发本机通知。",
+        "steps": ["按目标 N-P-K 配比挑选投入材料并确认时长。", "游戏投料后启动对应槽位计时，支持多桶并行。", "需联查作物与菜市时可进「种植与配肥中心」（共享同一计时存档）。"],
+        "pitfalls": ["请在系统设置放行星布喵本机通知，否则肥料熟成无法弹出提醒。"]
+      },
+      "en": {
+        "title": "Compost Timers",
+        "summary": "Plan N-P-K fertilizer mixes, track multi-bin timers, and get local maturity alerts.",
+        "steps": ["Pick materials matching your target N-P-K ratio.", "Start a slot timer after loading your in-game compost bin.", "Open Crop & Compost Center anytime; both screens share timer data."],
+        "pitfalls": ["Allow system notifications for PetitMeow so matured batch alerts can appear."]
+      }
+    },
+    {
+      "id": "crops",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "种植与配肥中心",
+        "summary": "整合 17 种农作物图鉴、九宫格焕彩果王诱变模拟、菜市 200 份利润计算器与配肥中心。",
+        "steps": ["在图鉴与进度页点亮 153 种果实形态，查看 Lv.1-12 路线。", "用「焕彩诱变」九宫格模拟器排伴生花色，查果王概率与保底。", "在「菜市行情」填自家与友邻溢价，算每日 200 份最高收益分配。"],
+        "pitfalls": ["非当期收购作物出售会按 5 折亏损（红字提示）；种果王第 4 格禁铺 4 种可种花假硬质路。"]
+      },
+      "en": {
+        "title": "Crop & Compost Center",
+        "summary": "Track 17 crops and 153 forms, simulate 3x3 Radiant Kings, and optimize 200-cap crop sales.",
+        "steps": ["Mark collected fruit forms and check Lv.1-12 planting milestones.", "Simulate surrounding flower colors in Radiant Mutation for King odds.", "Enter home and neighbor bonuses in Market Calculator for 200-cap profit."],
+        "pitfalls": ["Off-rotation crops suffer a 50% loss; avoid the 4 plantable roads on the 4th Dreamcrown tile."]
+      }
+    },
+    {
+      "id": "creatures",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "生物图鉴与捕捉计划",
+        "summary": "检索 317 种水陆海岸生物，支持区服实时钟「当前可抓」筛选与多友邻送礼反查。",
+        "steps": ["点顶栏「当前可抓」筛出此刻在线且未收集的物种。", "在「捕捉计划器」叠加多位友邻喜好与排除条件。", "点生物卡片看出没时段或一键跳往对应星海星屿。"],
+        "pitfalls": ["筛选严格区分「白天可遇」（含全天）与「白天限定」（仅白天刷新）。"]
+      },
+      "en": {
+        "title": "Creature Handbook",
+        "summary": "Search 317 creatures with live server-clock filters and multi-neighbor gift matching.",
+        "steps": ["Tap Catchable Now for uncollected species active right now.", "Combine multiple neighbors' gift preferences in Catch Planner.", "Open a card for spawn windows or jump to its Starsea islet."],
+        "pitfalls": ["Filters distinguish Available in Daytime (all-day) from Daytime Exclusive spawns."]
+      }
+    },
+    {
+      "id": "starsea",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "星海图鉴与星锚规划",
+        "summary": "查各星屿特产与偶遇友邻，追踪丰饶宝箱 32 张创想卡并按目标产物推荐星屿。",
+        "steps": ["在规划页勾选目标花卉、生物或创想卡查看最优星屿排行。", "开箱后标记丰饶宝箱开启态以收窄未收创想卡。", "在梦冠页速查果王率、优等肥加成与 2+1 铲除留坑技巧。"],
+        "pitfalls": ["各星海分区稀有度权重不同，当前分区无结果时可切换分区筛选。"]
+      },
+      "en": {
+        "title": "Starsea Handbook & Planner",
+        "summary": "Explore islets, track 32 Abundant Chest Idea Cards, and rank islets for target drops.",
+        "steps": ["Select target drops or Idea Cards in Planner to rank matching islets.", "Mark opened Abundant Chests to narrow remaining Idea Cards.", "Check Dreamcrown notes for King rates and 2+1 shovel tips."],
+        "pitfalls": ["Tier weights vary by zone; switch Starsea zones if a query shows no matches."]
+      }
+    },
+    {
+      "id": "daily_checklist",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "每日清单",
+        "summary": "按游戏 06:00 日切追踪日常打卡、自定义待办与 10 位星湾友邻互动，支持多账号分账。",
+        "steps": ["查看顶栏 06:00 日切倒计时，完成后勾选日常与友邻项。", "点条目右侧快捷按钮直达关联工作台。", "按需添加自定义日切条目，每天 06:00 自动归零。"],
+        "pitfalls": ["日切对齐服务器 06:00 而非零点，凌晨 00:00-05:59 打卡仍计入上一游戏日。"]
+      },
+      "en": {
+        "title": "Daily Checklist",
+        "summary": "Track daily tasks, custom to-dos, and 10 Starbay neighbors aligned to the 06:00 reset.",
+        "steps": ["Check the 06:00 server reset countdown and tick completed items.", "Tap shortcut icons on items to jump to linked workbenches.", "Add custom daily items that reset automatically at 06:00."],
+        "pitfalls": ["Resets happen at 06:00 server time; checks between 00:00 and 05:59 count toward the prior game day."]
+      }
+    },
+    {
+      "id": "neighbors",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "友邻图鉴与送礼规划",
+        "summary": "查阅星湾友邻喜好与心仪服饰，并结合本地已扫背包库存生成每日送礼建议。",
+        "steps": ["先跑「扫描星湾友邻喜好」（PetitNeighborPreferenceScan）同步已解锁偏好。", "在送礼规划页确认入住态，查看基于实存物品的推荐赠礼。", "缺喜爱菜或服饰时点条目直跳菜谱或生活工作台。"],
+        "pitfalls": ["库存为空时请先跑一次「背包六页签全量扫描」或「扫描料理库存」。"]
+      },
+      "en": {
+        "title": "Neighbor Handbook & Gift Plan",
+        "summary": "View Starbay neighbor preferences and outfits, and match daily gifts from local stock.",
+        "steps": ["Run Scan Starbay Neighbor Preferences once to sync unlocked reactions.", "Confirm settled status in Gift Plan to view inventory-matched gifts.", "Tap missing dishes or outfits to open Recipe or Living Workbench."],
+        "pitfalls": ["Run 6-Tab Backpack Scan or Cooking Inventory Scan first if local stock shows zero."]
+      }
+    },
+    {
+      "id": "harvest_stats",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "收获统计与效率报表",
+        "summary": "统计全模式钓鱼与赶海趋势、每小时效率、品质分布、直卖与做鱼汤净利及友邻日报。",
+        "steps": ["切换累计、本月、今日或单场视图对比不同策略效率。", "查看紫金焕彩占比，并在收益卡对比直卖原鱼与加工时鱼汤净利。", "在底部图鉴或友邻面板发起喜好扫描或打开本地焕彩相册。"],
+        "pitfalls": ["开启「启用多账号统计」后按账号哈希分账，没看到旧数据时请核对顶栏当前账号。"]
+      },
+      "en": {
+        "title": "Harvest Stats & Reports",
+        "summary": "Track fishing and beachcombing rates, rarities, raw-vs-soup profits, and neighbor reports.",
+        "steps": ["Switch All-Time, Month, Today, or Session views to compare hourly rates.", "Check rare/radiant ratios and raw-fish versus fish-soup profit cards.", "Launch preference scans or Local Radiant Gallery from the bottom panels."],
+        "pitfalls": ["Multi-Account Stats isolates ledgers by account hash; check the header account switcher if empty."]
+      }
+    },
+    {
+      "id": "gallery",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "本地焕彩相册",
+        "summary": "浏览、筛选、分享与清理自动保存的焕彩鱼获与奇迹盛宴本地脱敏截图。",
+        "steps": ["按焕彩鱼获或奇迹盛宴筛选并点缩略图看原图。", "点分享导出图片，或批量清理旧图释放空间。"],
+        "pitfalls": ["截图入库前已自动涂黑右下角 UID 且仅存本机，卸载应用前请先手动导出珍贵截图。"]
+      },
+      "en": {
+        "title": "Local Radiant Gallery",
+        "summary": "Browse, share, and clean up UID-redacted Radiant fish and Miracle Feast screenshots.",
+        "steps": ["Filter by Radiant catches or Miracle Feasts and tap to view full size.", "Share images externally or delete old captures to free space."],
+        "pitfalls": ["Images mask UIDs automatically and stay in app-private storage; export favorites before uninstalling."]
+      }
+    },
+    {
+      "id": "living",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "生活与制造工作台",
+        "summary": "检索 1055 件家具与 776 件服饰，管理心愿单、104 种手工材料库存与图桌制造队列。",
+        "steps": ["在「背包库存」运行「背包六页签全量扫描」同步材料存量。", "将未收或高收益家具加入心愿单并一键转入「制造队列」。", "设好数量（1-99）核对材料缺口后，站手工图桌旁启动自动队列制作。"],
+        "pitfalls": ["「手工图桌队列自动制作」会做双帧数量复核，材料不足或遮挡时会立即停机防误扣。"]
+      },
+      "en": {
+        "title": "Living & Crafting Workbench",
+        "summary": "Browse 1,055 furniture and 776 outfits, manage wishlists and materials, and run craft queues.",
+        "steps": ["Run 6-Tab Backpack Scan in Backpack Stock to sync 104 material counts.", "Add target furniture to Wishlist and push craftable items to Crafting Queue.", "Set counts (1-99), stand by the crafting table, and launch Auto Crafting Queue."],
+        "pitfalls": ["Auto Crafting Queue verifies counts across two frames and stops safely on any mismatch."]
+      }
+    },
+    {
+      "id": "redeem_codes",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "兑换码中心",
+        "summary": "管理内置公测码、按需在线同步最新礼包码与自定义码，按账号独立记忆已兑状态。",
+        "steps": ["点同步拉取最新有效码，或手动输入补充礼包码。", "按账号哈希核对未兑与已兑清单。", "回任务页运行「批量兑换礼包码」（PetitRedeemCodes）自动领奖。"],
+        "pitfalls": ["目录同步默认不静默联网，有新活动码时请手动点一次同步。"]
+      },
+      "en": {
+        "title": "Redeem Codes Center",
+        "summary": "Manage built-in, synced, and custom gift codes with per-account redemption tracking.",
+        "steps": ["Tap Sync on demand for active codes or add custom codes manually.", "Review pending and redeemed codes per account hash.", "Run Batch Redeem Gift Codes (PetitRedeemCodes) in Tasks to claim."],
+        "pitfalls": ["Catalog sync never runs silently; tap Sync manually when new event codes release."]
+      }
+    },
+    {
+      "id": "mcp",
+      "docSlug": "mcp-guide",
+      "docAnchor": "",
+      "zh": {
+        "title": "本地 MCP 服务",
+        "summary": "开启手机端 Streamable HTTP 本地控制桥（68 工具 + 6 资源），供电脑端 MCP 客户端接入。",
+        "steps": ["开启服务并复制令牌，默认仅绑定 127.0.0.1 只读诊断档（READ_ONLY）。", "电脑端用 adb forward 回环配合 petitmeow_mcp_proxy.py 接入客户端。", "确需写配置或控屏时再按需开启 CONFIG_WRITE 或 VIRTUAL_DISPLAY_CONTROL。"],
+        "pitfalls": ["服务默认关闭且零主动外联；切勿在公共 Wi-Fi 开启局域网直连绑定。"]
+      },
+      "en": {
+        "title": "Local MCP Server",
+        "summary": "Run an on-device Streamable HTTP bridge (68 tools + 6 resources) for desktop MCP clients.",
+        "steps": ["Enable MCP Server and copy the token (binds 127.0.0.1 READ_ONLY by default).", "Tunnel via adb forward and connect using scripts/mcp/petitmeow_mcp_proxy.py.", "Enable CONFIG_WRITE or VIRTUAL_DISPLAY_CONTROL only when write or touch access is needed."],
+        "pitfalls": ["Off by default with zero outbound traffic; never enable LAN binding on public Wi-Fi."]
+      }
+    },
+    {
+      "id": "ai_assistant",
+      "docSlug": "mcp-guide",
+      "docAnchor": "",
+      "zh": {
+        "title": "AI 助手与工作台（BYOK）",
+        "summary": "接入自有 OpenAI 兼容接口密钥，在本地查玩法、诊断运行日志、提取礼包码与规划蓝图。",
+        "steps": ["在 AI 设置页开启开关，填入接口地址、模型名与自有 API Key。", "进 AI 工作台提问，或附带最近一次脱敏运行摘要请求排障。", "将提取的礼包码或蓝图一键转入兑换码中心或蓝图管理器核对。"],
+        "pitfalls": ["API Key 经硬件密钥库加密且排除出云备份与配置 .zip，换机后需重填。"]
+      },
+      "en": {
+        "title": "BYOK AI Assistant",
+        "summary": "Use your own OpenAI-compatible API key for Q&A, log diagnosis, code extraction, and blueprints.",
+        "steps": ["Enable AI Assistant and fill in base URL, model name, and your API key.", "Chat in AI Workbench or attach the latest scrubbed run summary for diagnosis.", "Send extracted gift codes or layouts to Redeem Codes or Blueprint Packs."],
+        "pitfalls": ["API keys are hardware-encrypted and excluded from cloud/zip backups; re-enter after changing phones."]
+      }
+    },
+    {
+      "id": "remote_bots",
+      "docSlug": "qqbot-guide",
+      "docAnchor": "",
+      "zh": {
+        "title": "双向远程控制机器人",
+        "summary": "通过 QQBot v2、微信 ClawBot、Telegram、Discord 或 KOOK 远程查状态、切方案与启停任务。",
+        "steps": ["进「设置 → 通知设置」找到对应机器人平台卡片。", "填入凭据并开启「远程指令监听」，先发指令绑定主人 OpenID 或允许会话白名单。", "状态显示运行中后，发送 /status、/start、/stop、/fish 远程控机。"],
+        "pitfalls": ["请为星布喵开启电池「无限制」保持长连接，并务必锁死允许操控的用户白名单。"]
+      },
+      "en": {
+        "title": "Two-Way Remote Bots",
+        "summary": "Control runs and check stats via QQBot v2, WeChat ClawBot, Telegram, Discord, or KOOK.",
+        "steps": ["Open Settings -> Notification settings and locate your bot platform card.", "Enter credentials, enable Remote command listener, and bind allowed owner/chat IDs.", "Once Running, send /status, /start, /stop, or /fish from chat."],
+        "pitfalls": ["Grant Unrestricted battery so bot gateways stay online, and always restrict allowed sender IDs."]
+      }
+    },
+    {
+      "id": "notifications",
+      "docSlug": "qqbot-guide",
+      "docAnchor": "",
+      "zh": {
+        "title": "通知设置与多渠道推送",
+        "summary": "配置本机运行通知样式、免打扰时段，以及 Bark、Server 酱、Telegram、SMTP 等 14 类外推渠道。",
+        "steps": ["在顶部调好本机通知档位、「运行通知样式」与免打扰时段。", "在「推送时机」勾选完成、报错、断联或附带钓鱼汇总与脱敏截图。", "填好目标渠道凭据，点底部发送测试通知验通。"],
+        "pitfalls": ["自定义 Webhook 默认拦截局域网地址防 SSRF，推内网服务需手动开「允许访问局域网地址」。"]
+      },
+      "en": {
+        "title": "Notifications & 14 Channels",
+        "summary": "Configure local run notifications, quiet hours, and 14 push providers including Bark, SMTP, and Webhook.",
+        "steps": ["Set local notification priority, Run notification appearance, and quiet hours.", "Select push triggers such as completion, errors, fishing summaries, or scrubbed screenshots.", "Enter provider credentials and tap the test button to confirm delivery."],
+        "pitfalls": ["Custom Webhook blocks private LAN IPs by default; toggle Allow local network addresses for LAN endpoints."]
+      }
+    },
+    {
+      "id": "benchmark",
+      "docSlug": "manual",
+      "docAnchor": "",
+      "zh": {
+        "title": "ONNX 模型推理测速",
+        "summary": "离线实测本机内置 ONNX 视觉模型 P50/P95 推理耗时，辅助选定推理后端与线程数。",
+        "steps": ["关闭后台游戏待机身降温后确认采样轮数。", "点开始测速，等待钓鱼、砍树、探索模型依次完成离线计时。", "依据延迟前往「性能、预览与推理」调整推理后端、线程或精度。"],
+        "pitfalls": ["边跑游戏边测速会因降频拉高读数；模拟器或老芯片若极速模型抖动，可在推理设置切回 CPU（稳定兼容）。"]
+      },
+      "en": {
+        "title": "ONNX Model Benchmark",
+        "summary": "Measure offline P50/P95 latency of bundled ONNX vision models to tune inference settings.",
+        "steps": ["Close heavy background games so thermal throttling does not skew results.", "Start the benchmark to time fishing, woodcutting, and exploration models.", "Tune Inference backend, threads, or precision under Performance, Preview & AI."],
+        "pitfalls": ["Benchmarking during gameplay inflates latency; switch Inference to CPU (Stable Compat) if fast models jitter on emulators."]
+      }
+    }
+  ]
+}

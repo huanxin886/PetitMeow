@@ -70,6 +70,7 @@ import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.components.MaaModalSheet
 import com.aliothmoon.maafw.ui.components.MaaSheetHeader
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -154,6 +155,7 @@ fun RunDiagnosticsSheet(
                 MaaSheetHeader(
                     title = stringResource(R.string.diag_sheet_title),
                     onClose = onDismiss,
+                    trailing = { PetitHelpButton(workbenchId = "diagnostics") },
                 )
             }
 

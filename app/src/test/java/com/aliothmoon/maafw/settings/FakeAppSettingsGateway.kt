@@ -467,6 +467,12 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         disableLivePreview.value = disabled
     }
 
+    override val firstRunWizardCompleted = MutableStateFlow(false)
+
+    override suspend fun setFirstRunWizardCompleted(completed: Boolean) {
+        firstRunWizardCompleted.value = completed
+    }
+
     var resetAllDefaultsCalls: Int = 0
         private set
 
@@ -544,5 +550,6 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         autoCheckHotfix.value = false
         autoFetchAnnouncements.value = true
         disableLivePreview.value = false
+        firstRunWizardCompleted.value = false
     }
 }

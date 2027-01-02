@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.crop
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -179,6 +180,9 @@ fun CropWorkbenchScreen(
                             contentDescription = stringResource(R.string.crop_hb_back),
                         )
                     }
+                },
+                actions = {
+                    PetitHelpButton(workbenchId = "crops")
                 },
             )
         },

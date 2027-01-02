@@ -80,6 +80,7 @@ import com.aliothmoon.maafw.session.ServiceStatus
 import com.aliothmoon.maafw.session.SessionIntent
 import com.aliothmoon.maafw.session.StatusTone
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
+import com.aliothmoon.maafw.ui.components.PetitHelpCenterIconButton
 import kotlinx.coroutines.withContext
 import com.aliothmoon.maafw.runner.screenSize
 import com.aliothmoon.maafw.session.SessionUiState
@@ -108,6 +109,7 @@ import com.aliothmoon.maafw.ui.components.MaaDiagnosticList
 import com.aliothmoon.maafw.ui.components.MaaInfoRow
 import com.aliothmoon.maafw.ui.components.MaaLabeledControlRow
 import com.aliothmoon.maafw.ui.components.MaaPromptDialog
+import com.aliothmoon.maafw.ui.components.PetitHelpCenterIconButton
 import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
 import com.aliothmoon.maafw.ui.components.MaaSwitch
 import com.aliothmoon.maafw.settings.SettingsIntent
@@ -127,6 +129,7 @@ fun HomeScreen(
     onSettingsIntent: (SettingsIntent) -> Unit,
     announcementUnreadCount: Int = 0,
     onOpenAnnouncements: () -> Unit = {},
+    onOpenHelpCenter: () -> Unit = {},
     onOpenFishingStats: () -> Unit = {},
     onOpenFlowerWorkbench: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -175,7 +178,7 @@ fun HomeScreen(
                     color = cardContainerColorOf(scheme, style),
                     border = BorderStroke(1.dp, scheme.outline.copy(alpha = 0.85f)),
                     modifier = Modifier
-                        .padding(end = (style.layout.pageHorizontalPadding - 4.dp).coerceAtLeast(8.dp))
+                        .padding(end = 4.dp)
                         .heightIn(min = 36.dp)
                         .maaClickable(shape = buttonShape, onClick = onOpenAnnouncements),
                 ) {
@@ -207,6 +210,7 @@ fun HomeScreen(
                         }
                     }
                 }
+                PetitHelpCenterIconButton(onClick = onOpenHelpCenter)
             },
             // AppRoot 的 Scaffold 已吃掉状态栏顶部 inset，这里不能再加一次
             windowInsets = WindowInsets(0, 0, 0, 0),

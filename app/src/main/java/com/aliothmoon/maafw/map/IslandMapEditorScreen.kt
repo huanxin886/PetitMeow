@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.map
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -295,6 +296,7 @@ fun IslandMapEditorScreen(
                             },
                         )
                     }
+                    PetitHelpButton(workbenchId = "island_map")
                     Box {
                         IconButton(onClick = { moreMenuExpanded = true }) {
                             Icon(

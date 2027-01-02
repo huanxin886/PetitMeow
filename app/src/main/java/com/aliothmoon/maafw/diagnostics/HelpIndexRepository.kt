@@ -20,6 +20,9 @@ data class HelpIndexCounts(
     val mcpTools: Int = 0,
     @SerialName("mcp_resources")
     val mcpResources: Int = 0,
+    val workbenches: Int = 0,
+    @SerialName("help_scenes")
+    val helpScenes: Int = 0,
 )
 
 @Serializable
@@ -91,6 +94,50 @@ data class HelpErrorEntry(
 }
 
 @Serializable
+data class WorkbenchHelpLocaleCopy(
+    val title: String = "",
+    val summary: String = "",
+    val steps: List<String> = emptyList(),
+    val pitfalls: List<String> = emptyList(),
+)
+
+@Serializable
+data class WorkbenchHelpEntry(
+    val id: String,
+    val docSlug: String = HelpIndexRepository.DEFAULT_HELP_SLUG,
+    val docAnchor: String = "",
+    val zh: WorkbenchHelpLocaleCopy = WorkbenchHelpLocaleCopy(),
+    val en: WorkbenchHelpLocaleCopy = WorkbenchHelpLocaleCopy(),
+) {
+    fun localized(isEnglish: Boolean): WorkbenchHelpLocaleCopy = if (isEnglish) en else zh
+
+    fun officialDocUrl(isEnglish: Boolean): String =
+        HelpIndexRepository.buildOfficialDocUrl(docSlug = docSlug, docAnchor = docAnchor, isEnglish = isEnglish)
+}
+
+@Serializable
+data class HelpSceneLocaleCopy(
+    val title: String = "",
+    val summary: String = "",
+    val steps: List<String> = emptyList(),
+    val tips: List<String> = emptyList(),
+)
+
+@Serializable
+data class HelpSceneEntry(
+    val id: String,
+    val docSlug: String = HelpIndexRepository.DEFAULT_HELP_SLUG,
+    val actionType: String = "NONE",
+    val zh: HelpSceneLocaleCopy = HelpSceneLocaleCopy(),
+    val en: HelpSceneLocaleCopy = HelpSceneLocaleCopy(),
+) {
+    fun localized(isEnglish: Boolean): HelpSceneLocaleCopy = if (isEnglish) en else zh
+
+    fun officialDocUrl(isEnglish: Boolean): String =
+        HelpIndexRepository.buildOfficialDocUrl(docSlug = docSlug, docAnchor = "", isEnglish = isEnglish)
+}
+
+@Serializable
 data class HelpIndexDocument(
     @SerialName("schema_version")
     val schemaVersion: Int = 1,
@@ -100,6 +147,9 @@ data class HelpIndexDocument(
     val tasks: List<HelpTaskSummary> = emptyList(),
     val presets: List<HelpPresetSummary> = emptyList(),
     val errors: List<HelpErrorEntry> = emptyList(),
+    val workbenches: List<WorkbenchHelpEntry> = emptyList(),
+    @SerialName("help_scenes")
+    val helpScenes: List<HelpSceneEntry> = emptyList(),
 ) {
     private val errorsByCode: Map<String, HelpErrorEntry> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         errors.associateBy { it.code.uppercase(Locale.ROOT) }
@@ -107,6 +157,14 @@ data class HelpIndexDocument(
 
     private val tasksByName: Map<String, HelpTaskSummary> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         tasks.associateBy { it.name.lowercase(Locale.ROOT) }
+    }
+
+    private val workbenchesById: Map<String, WorkbenchHelpEntry> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        workbenches.associateBy { it.id.lowercase(Locale.ROOT) }
+    }
+
+    private val helpScenesById: Map<String, HelpSceneEntry> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        helpScenes.associateBy { it.id.lowercase(Locale.ROOT) }
     }
 
     fun findError(code: String?): HelpErrorEntry? {
@@ -118,17 +176,37 @@ data class HelpIndexDocument(
         val key = taskName?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT) ?: return null
         return tasksByName[key]
     }
+
+    fun findWorkbench(id: String?): WorkbenchHelpEntry? {
+        val key = id?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT) ?: return null
+        return workbenchesById[key]
+    }
+
+    fun listWorkbenches(): List<WorkbenchHelpEntry> = workbenches
+
+    fun findHelpScene(id: String?): HelpSceneEntry? {
+        val key = id?.trim()?.takeIf(String::isNotEmpty)?.lowercase(Locale.ROOT) ?: return null
+        return helpScenesById[key]
+    }
+
+    fun listHelpScenes(): List<HelpSceneEntry> = helpScenes
 }
 
 /**
- * 离线排障与帮助索引只读仓库：从 `<piRoot>/resource/data/help_index.json` 读取并按文件签名缓存。
+ * 离线排障与帮助索引只读仓库：从 `<piRoot>/hotfix/resource/data/help_index.json`（优先）
+ * 或 `<piRoot>/resource/data/help_index.json` 读取并按文件签名缓存。
  *
  * 复用项目既有 [AppJson.Lenient]（kotlinx.serialization），零新增三方依赖；
- * 文件缺失或损坏时记录警告并返回 null，由调用方安全回退至强类型 `ObsErrorStrings` 静态映射。
+ * 热更副本损坏时自动回退内置副本，缺失或损坏均记录警告并返回 null，不阻塞主流程。
  */
 object HelpIndexRepository {
 
     const val RELATIVE_PATH: String = "resource/data/help_index.json"
+    const val DEFAULT_HELP_SLUG: String = "manual"
+
+    private const val HOTFIX_RELATIVE_PATH: String = "hotfix/resource/data/help_index.json"
+    private val SAFE_SLUG_REGEX = Regex("^[a-z0-9][a-z0-9/_-]*$")
+    private val SAFE_ANCHOR_REGEX = Regex("^[A-Za-z0-9_.-]+$")
 
     private data class CacheKey(
         val path: String,
@@ -146,11 +224,56 @@ object HelpIndexRepository {
     @Volatile
     private var cached: CachedEntry? = null
 
-    fun resolveFile(piRoot: File?): File? = piRoot?.let { File(it, RELATIVE_PATH) }
+    fun resolveFile(piRoot: File?): File? = piRoot?.let { root ->
+        File(root, HOTFIX_RELATIVE_PATH).takeIf(File::isFile) ?: File(root, RELATIVE_PATH)
+    }
 
     fun load(piRoot: File?): HelpIndexDocument? {
-        val file = resolveFile(piRoot) ?: return null
-        if (!file.isFile) return null
+        val root = piRoot ?: return null
+        val hotfixFile = File(root, HOTFIX_RELATIVE_PATH)
+        if (hotfixFile.isFile) {
+            loadFile(hotfixFile)?.let { return it }
+            Timber.w("Corrupted hotfix help_index.json detected; falling back to bundled copy")
+        }
+        val bundledFile = File(root, RELATIVE_PATH)
+        if (!bundledFile.isFile) return null
+        return loadFile(bundledFile)
+    }
+
+    fun findError(piRoot: File?, code: String?): HelpErrorEntry? =
+        load(piRoot)?.findError(code)
+
+    fun findWorkbench(piRoot: File?, id: String?): WorkbenchHelpEntry? =
+        load(piRoot)?.findWorkbench(id)
+
+    fun listWorkbenches(piRoot: File?): List<WorkbenchHelpEntry> =
+        load(piRoot)?.listWorkbenches().orEmpty()
+
+    fun findHelpScene(piRoot: File?, id: String?): HelpSceneEntry? =
+        load(piRoot)?.findHelpScene(id)
+
+    fun listHelpScenes(piRoot: File?): List<HelpSceneEntry> =
+        load(piRoot)?.listHelpScenes().orEmpty()
+
+    /**
+     * 仅使用受信官方域名拼装工作台/离线场景图文详解深链，严守 `help_index.json` 零外链红线。
+     */
+    fun buildOfficialDocUrl(docSlug: String, docAnchor: String = "", isEnglish: Boolean): String {
+        val cleanSlug = docSlug.trim().trim('/').takeIf { SAFE_SLUG_REGEX.matches(it) && ".." !in it }
+            ?: DEFAULT_HELP_SLUG
+        val cleanAnchor = docAnchor.trim().removePrefix("#").takeIf { SAFE_ANCHOR_REGEX.matches(it) }
+        val langPrefix = if (isEnglish) "/en" else ""
+        val hash = if (cleanAnchor != null) "#$cleanAnchor" else ""
+        return "${ObsErrorStrings.OFFICIAL_DOCS_ORIGIN}$langPrefix/docs/$cleanSlug/$hash"
+    }
+
+    internal fun clearCacheForTest() {
+        synchronized(lock) {
+            cached = null
+        }
+    }
+
+    private fun loadFile(file: File): HelpIndexDocument? {
         val key = CacheKey(
             path = file.absolutePath,
             lastModified = file.lastModified(),
@@ -163,15 +286,6 @@ object HelpIndexRepository {
             val parsed = parseFile(file) ?: return null
             cached = CachedEntry(key = key, document = parsed)
             return parsed
-        }
-    }
-
-    fun findError(piRoot: File?, code: String?): HelpErrorEntry? =
-        load(piRoot)?.findError(code)
-
-    internal fun clearCacheForTest() {
-        synchronized(lock) {
-            cached = null
         }
     }
 

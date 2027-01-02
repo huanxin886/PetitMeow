@@ -118,6 +118,7 @@ internal fun TaskWorkspace(
     val active = state.activeConfiguration
 
     var showAddTasks by rememberSaveable { mutableStateOf(false) }
+    var addTasksInitialQuery by rememberSaveable { mutableStateOf("") }
     var editingTaskInstanceId by rememberSaveable { mutableStateOf<String?>(null) }
     var showConfigSheet by rememberSaveable { mutableStateOf(false) }
     var showRunLog by rememberSaveable { mutableStateOf(false) }
@@ -134,7 +135,15 @@ internal fun TaskWorkspace(
         if (matched != null) {
             editingTaskInstanceId = matched.instanceId
         } else {
-            Toast.makeText(context, R.string.diag_action_task_not_in_queue, Toast.LENGTH_SHORT).show()
+            val catalogHit = state.taskCatalog.asSequence()
+                .flatMap { it.tasks.asSequence() }
+                .firstOrNull { it.taskName == taskId || it.label == taskId }
+            if (catalogHit != null && active != null && !locked) {
+                addTasksInitialQuery = catalogHit.label.ifBlank { catalogHit.taskName }
+                showAddTasks = true
+            } else {
+                Toast.makeText(context, R.string.diag_action_task_not_in_queue, Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -200,7 +209,10 @@ internal fun TaskWorkspace(
                 locked = locked,
                 logOpen = logOpen,
                 onSelectConfig = { showConfigSheet = true },
-                onAddTasks = { showAddTasks = true },
+                onAddTasks = {
+                    addTasksInitialQuery = ""
+                    showAddTasks = true
+                },
                 onToggleLog = {
                     showRunLog = !showRunLog
                     if (!showRunLog) logExpandedFull = false
@@ -254,7 +266,10 @@ internal fun TaskWorkspace(
                     onExportLogs = onExportLogs,
                     onOpenDiagnostics = { openDiagnostics(DIAG_TAB_SUMMARY, null) },
                     onIntent = onIntent,
-                    onRequestAddTasks = { showAddTasks = true },
+                    onRequestAddTasks = {
+                        addTasksInitialQuery = ""
+                        showAddTasks = true
+                    },
                     onEditTask = { editingTaskInstanceId = it },
                     groupLookup = groupLookup,
                     taskStatusLookup = taskStatusLookup,
@@ -322,11 +337,16 @@ internal fun TaskWorkspace(
             AddTasksSheet(
                 catalog = state.taskCatalog,
                 locked = locked,
+                initialQuery = addTasksInitialQuery,
                 onConfirm = { orderedNames ->
                     onIntent(SessionIntent.ConfirmAddTasks(active.id, orderedNames))
+                    addTasksInitialQuery = ""
                     showAddTasks = false
                 },
-                onDismiss = { showAddTasks = false },
+                onDismiss = {
+                    addTasksInitialQuery = ""
+                    showAddTasks = false
+                },
                 experimentalTasksEnabled = state.experimentalTasksEnabled,
                 acknowledgedExperimentalTasks = state.acknowledgedExperimentalTasks,
                 onAcknowledgeExperimentalTask = { taskName ->

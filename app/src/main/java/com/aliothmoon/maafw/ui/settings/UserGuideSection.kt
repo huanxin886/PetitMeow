@@ -1,96 +1,41 @@
 package com.aliothmoon.maafw.ui.settings
 
-import androidx.annotation.StringRes
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.automirrored.outlined.ScreenShare
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.PhonelinkSetup
-import androidx.compose.material.icons.outlined.PlayCircleOutline
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.diagnostics.HelpIndexRepository
+import com.aliothmoon.maafw.i18n.AppLocales
 import com.aliothmoon.maafw.settings.search.SettingAnchors
 import com.aliothmoon.maafw.settings.search.SettingsSections
-import com.aliothmoon.maafw.theme.MaaDesignTokens
-import com.aliothmoon.maafw.ui.components.MaaExpandableSettingRow
-import com.aliothmoon.maafw.ui.components.MaaMarkdown
 import com.aliothmoon.maafw.ui.components.MaaSettingNavRow
 import com.aliothmoon.maafw.ui.components.MaaSettingsSection
+import com.aliothmoon.maafw.ui.components.openTrustedOfficialDocUrl
 import com.aliothmoon.maafw.ui.settings.search.SettingSearchTarget
 import com.aliothmoon.maafw.ui.settings.search.sectionRevealToken
-
-private data class GuideChapter(
-    @param:StringRes val titleRes: Int,
-    @param:StringRes val descRes: Int,
-    val icon: ImageVector,
-    @param:StringRes val bodyRes: Int,
-)
-
-private val BuiltinGuideChapters = listOf(
-    GuideChapter(
-        titleRes = R.string.user_guide_ch1_title,
-        descRes = R.string.user_guide_ch1_desc,
-        icon = Icons.Outlined.PlayCircleOutline,
-        bodyRes = R.string.user_guide_ch1_body,
-    ),
-    GuideChapter(
-        titleRes = R.string.user_guide_ch2_title,
-        descRes = R.string.user_guide_ch2_desc,
-        icon = Icons.Outlined.PhonelinkSetup,
-        bodyRes = R.string.user_guide_ch2_body,
-    ),
-    GuideChapter(
-        titleRes = R.string.user_guide_ch3_title,
-        descRes = R.string.user_guide_ch3_desc,
-        icon = Icons.Outlined.AutoAwesome,
-        bodyRes = R.string.user_guide_ch3_body,
-    ),
-    GuideChapter(
-        titleRes = R.string.user_guide_ch4_title,
-        descRes = R.string.user_guide_ch4_desc,
-        icon = Icons.AutoMirrored.Outlined.ScreenShare,
-        bodyRes = R.string.user_guide_ch4_body,
-    ),
-    GuideChapter(
-        titleRes = R.string.user_guide_ch5_title,
-        descRes = R.string.user_guide_ch5_desc,
-        icon = Icons.Outlined.Tune,
-        bodyRes = R.string.user_guide_ch5_body,
-    ),
-    GuideChapter(
-        titleRes = R.string.user_guide_ch6_title,
-        descRes = R.string.user_guide_ch6_desc,
-        icon = Icons.AutoMirrored.Outlined.HelpOutline,
-        bodyRes = R.string.user_guide_ch6_body,
-    ),
-)
+import com.aliothmoon.maafw.theme.MaaIcons
 
 /**
- * 设置页顶部默认折叠的「使用文档&引导」分区：
- * - 第一项为「新手引导（画框分步教学）」入口，点击后启动跨页面聚光灯引导；
- * - 下方 6 篇内置 Markdown 指南全部支持页内小卡片展开阅读，不使用底部弹窗。
+ * 设置页顶部「使用文档&引导」精简入口区（淘汰旧 6 章 MaaMarkdown 散文墙）：
+ * - 离线帮助中心（L3 7 大场景原生 Compose 折叠卡）
+ * - 90 秒新手向导（L0 三步分流向导随时重跑）
+ * - 官网图文文档（安全拼接 petitmeow.cn 受信任域名直达）
  */
 @Composable
 internal fun UserGuideSection(
-    onStartGuidedTour: () -> Unit,
+    onOpenOfflineHelpCenter: () -> Unit,
+    onStartQuickSetupWizard: () -> Unit,
 ) {
-    var expandedChapterIndex by rememberSaveable { mutableIntStateOf(-1) }
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isEnglish = remember(configuration) {
+        AppLocales.currentProjectTag().equals("en", ignoreCase = true)
+    }
 
     MaaSettingsSection(
         title = stringResource(R.string.settings_section_user_guide),
@@ -99,42 +44,32 @@ internal fun UserGuideSection(
     ) {
         SettingSearchTarget(SettingAnchors.USER_GUIDE) {
             MaaSettingNavRow(
-                title = stringResource(R.string.setup_guide_button_title),
-                icon = Icons.Outlined.Explore,
-                description = stringResource(R.string.setup_guide_button_desc),
-                onClick = onStartGuidedTour,
+                title = stringResource(R.string.user_guide_offline_center_title),
+                icon = MaaIcons.Help,
+                description = stringResource(R.string.user_guide_offline_center_desc),
+                onClick = onOpenOfflineHelpCenter,
             )
         }
-        BuiltinGuideChapters.forEachIndexed { index, chapter ->
-            val isExpanded = expandedChapterIndex == index
-            MaaExpandableSettingRow(
-                title = stringResource(chapter.titleRes),
-                description = stringResource(chapter.descRes),
-                icon = chapter.icon,
-                expanded = isExpanded,
-                onExpandedChange = { open ->
-                    expandedChapterIndex = if (open) index else -1
-                },
-            ) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    border = BorderStroke(
-                        width = MaaDesignTokens.Separator.thickness,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+        MaaSettingNavRow(
+            title = stringResource(R.string.user_guide_wizard_title),
+            icon = Icons.Outlined.Explore,
+            description = stringResource(R.string.user_guide_wizard_desc),
+            onClick = onStartQuickSetupWizard,
+        )
+        MaaSettingNavRow(
+            title = stringResource(R.string.user_guide_official_docs_title),
+            icon = Icons.AutoMirrored.Outlined.MenuBook,
+            description = stringResource(R.string.user_guide_official_docs_desc),
+            external = true,
+            onClick = {
+                openTrustedOfficialDocUrl(
+                    context = context,
+                    url = HelpIndexRepository.buildOfficialDocUrl(
+                        docSlug = "guide",
+                        isEnglish = isEnglish,
                     ),
-                ) {
-                    MaaMarkdown(
-                        text = stringResource(chapter.bodyRes),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
-                }
-            }
-        }
+                )
+            },
+        )
     }
 }

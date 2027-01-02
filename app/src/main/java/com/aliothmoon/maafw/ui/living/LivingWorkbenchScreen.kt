@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.living
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -130,6 +131,7 @@ fun LivingWorkbenchScreen(
                             Text(stringResource(R.string.living_filter_reset))
                         }
                     }
+                    PetitHelpButton(workbenchId = "living")
                 },
             )
         },

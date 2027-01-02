@@ -1,0 +1,943 @@
+{
+  "schema_version": 1,
+  "cases": {
+    "Game_ClientServer": {
+      "official": {
+        "zh": "中国大陆官方客户端（com.miHoYo.Planet），默认自动同步给游戏启停与地形读取。",
+        "en": "Mainland China official client (com.miHoYo.Planet), synced to app launch and terrain cache."
+      },
+      "bilibili": {
+        "zh": "哔哩哔哩渠道客户端（com.miHoYo.Planet.bilibili）。",
+        "en": "Bilibili channel client (com.miHoYo.Planet.bilibili)."
+      },
+      "global": {
+        "zh": "海外国际服客户端（com.HoYoverse.Planet）。",
+        "en": "Global HoYoverse client (com.HoYoverse.Planet)."
+      },
+      "custom": {
+        "zh": "手动指定测试服、云游戏包装器或分身包名。",
+        "en": "Specify a custom package or package/Activity name manually."
+      }
+    },
+    "Global_FootprintsUnifiedPolicy": {
+      "scheduled": {
+        "zh": "每天仅在设定时间（默认 05:50 日切前）集中领一次，全程不打断连钓。",
+        "en": "Claims once daily at the scheduled time (05:50 pre-reset default) without breaking fishing streaks."
+      },
+      "periodic": {
+        "zh": "仅在自然整点或半点空闲边界检查角标，并在 05:50 日切前补领一次。",
+        "en": "Checks badges on natural hourly or half-hourly boundaries plus a 05:50 pre-reset catch-up."
+      },
+      "interval": {
+        "zh": "每隔设定分钟数在收竿或换位空隙顺手检查一次右上角角标。",
+        "en": "Checks the top-right badge during idle gaps after each configured minute interval."
+      },
+      "hybrid": {
+        "zh": "平时按长间隔顺手领，同时保留每日 05:50 日切前定点兜底补领。",
+        "en": "Combines periodic interval checks with a guaranteed 05:50 pre-reset daily catch-up."
+      },
+      "realtime": {
+        "zh": "一见角标就在下个空隙打开手机领取，频繁完成成就时容易打断钓鱼视角。",
+        "en": "Opens the phone on the next idle gap whenever a badge appears; may interrupt camera pitch often."
+      }
+    },
+    "Fishing_FootprintsTriggerMode": {
+      "scheduled": {
+        "zh": "每天仅在设定时间（默认 05:50 日切前）集中领一次，全程不打断连钓。",
+        "en": "Claims once daily at the scheduled time (05:50 pre-reset default) without breaking fishing streaks."
+      },
+      "periodic": {
+        "zh": "仅在自然整点或半点空闲边界检查角标，并在 05:50 日切前补领一次。",
+        "en": "Checks badges on natural hourly or half-hourly boundaries plus a 05:50 pre-reset catch-up."
+      },
+      "interval": {
+        "zh": "每隔设定分钟数在收竿或换位空隙顺手检查一次右上角角标。",
+        "en": "Checks the top-right badge during idle gaps after each configured minute interval."
+      },
+      "hybrid": {
+        "zh": "平时按长间隔顺手领，同时保留每日 05:50 日切前定点兜底补领。",
+        "en": "Combines periodic interval checks with a guaranteed 05:50 pre-reset daily catch-up."
+      },
+      "realtime": {
+        "zh": "一见角标就在下个空隙打开手机领取，频繁完成成就时容易打断钓鱼视角。",
+        "en": "Opens the phone on the next idle gap whenever a badge appears; may interrupt camera pitch often."
+      }
+    },
+    "CoastalFish_FootprintsTriggerMode": {
+      "scheduled": {
+        "zh": "每天仅在设定时间（默认 05:50 日切前）集中领一次，全程不打断连钓。",
+        "en": "Claims once daily at the scheduled time (05:50 pre-reset default) without breaking fishing streaks."
+      },
+      "periodic": {
+        "zh": "仅在自然整点或半点空闲边界检查角标，并在 05:50 日切前补领一次。",
+        "en": "Checks badges on natural hourly or half-hourly boundaries plus a 05:50 pre-reset catch-up."
+      },
+      "interval": {
+        "zh": "每隔设定分钟数在收竿或换位空隙顺手检查一次右上角角标。",
+        "en": "Checks the top-right badge during idle gaps after each configured minute interval."
+      },
+      "hybrid": {
+        "zh": "平时按长间隔顺手领，同时保留每日 05:50 日切前定点兜底补领。",
+        "en": "Combines periodic interval checks with a guaranteed 05:50 pre-reset daily catch-up."
+      },
+      "realtime": {
+        "zh": "一见角标就在下个空隙打开手机领取，频繁完成成就时容易打断钓鱼视角。",
+        "en": "Opens the phone on the next idle gap whenever a badge appears; may interrupt camera pitch often."
+      }
+    },
+    "RiverFish_FootprintsTriggerMode": {
+      "scheduled": {
+        "zh": "每天仅在设定时间（默认 05:50 日切前）集中领一次，全程不打断连钓。",
+        "en": "Claims once daily at the scheduled time (05:50 pre-reset default) without breaking fishing streaks."
+      },
+      "periodic": {
+        "zh": "仅在自然整点或半点空闲边界检查角标，并在 05:50 日切前补领一次。",
+        "en": "Checks badges on natural hourly or half-hourly boundaries plus a 05:50 pre-reset catch-up."
+      },
+      "interval": {
+        "zh": "每隔设定分钟数在收竿或换位空隙顺手检查一次右上角角标。",
+        "en": "Checks the top-right badge during idle gaps after each configured minute interval."
+      },
+      "hybrid": {
+        "zh": "平时按长间隔顺手领，同时保留每日 05:50 日切前定点兜底补领。",
+        "en": "Combines periodic interval checks with a guaranteed 05:50 pre-reset daily catch-up."
+      },
+      "realtime": {
+        "zh": "一见角标就在下个空隙打开手机领取，频繁完成成就时容易打断钓鱼视角。",
+        "en": "Opens the phone on the next idle gap whenever a badge appears; may interrupt camera pitch often."
+      }
+    },
+    "PondFish_FootprintsTriggerMode": {
+      "scheduled": {
+        "zh": "每天仅在设定时间（默认 05:50 日切前）集中领一次，全程不打断连钓。",
+        "en": "Claims once daily at the scheduled time (05:50 pre-reset default) without breaking fishing streaks."
+      },
+      "periodic": {
+        "zh": "仅在自然整点或半点空闲边界检查角标，并在 05:50 日切前补领一次。",
+        "en": "Checks badges on natural hourly or half-hourly boundaries plus a 05:50 pre-reset catch-up."
+      },
+      "interval": {
+        "zh": "每隔设定分钟数在收竿或换位空隙顺手检查一次右上角角标。",
+        "en": "Checks the top-right badge during idle gaps after each configured minute interval."
+      },
+      "hybrid": {
+        "zh": "平时按长间隔顺手领，同时保留每日 05:50 日切前定点兜底补领。",
+        "en": "Combines periodic interval checks with a guaranteed 05:50 pre-reset daily catch-up."
+      },
+      "realtime": {
+        "zh": "一见角标就在下个空隙打开手机领取，频繁完成成就时容易打断钓鱼视角。",
+        "en": "Opens the phone on the next idle gap whenever a badge appears; may interrupt camera pitch often."
+      }
+    },
+    "SixPond_FootprintsTriggerMode": {
+      "scheduled": {
+        "zh": "每天仅在设定时间（默认 05:50 日切前）集中领一次，全程不打断连钓。",
+        "en": "Claims once daily at the scheduled time (05:50 pre-reset default) without breaking fishing streaks."
+      },
+      "periodic": {
+        "zh": "仅在自然整点或半点空闲边界检查角标，并在 05:50 日切前补领一次。",
+        "en": "Checks badges on natural hourly or half-hourly boundaries plus a 05:50 pre-reset catch-up."
+      },
+      "interval": {
+        "zh": "每隔设定分钟数在收竿或换位空隙顺手检查一次右上角角标。",
+        "en": "Checks the top-right badge during idle gaps after each configured minute interval."
+      },
+      "hybrid": {
+        "zh": "平时按长间隔顺手领，同时保留每日 05:50 日切前定点兜底补领。",
+        "en": "Combines periodic interval checks with a guaranteed 05:50 pre-reset daily catch-up."
+      },
+      "realtime": {
+        "zh": "一见角标就在下个空隙打开手机领取，频繁完成成就时容易打断钓鱼视角。",
+        "en": "Opens the phone on the next idle gap whenever a badge appears; may interrupt camera pitch often."
+      }
+    },
+    "Fishing_CastStrategy": {
+      "v040_adaptive": {
+        "zh": "默认主力，自动适配晴天、晨昏与夜间反光并在线修正抛竿距离增益。",
+        "en": "Default choice; adapts across day, dusk, and night glare with online cast-distance tuning."
+      },
+      "v037_fast_precise": {
+        "zh": "压缩瞄准稳定等待时间，适合水面干净、追求每小时极限条数的场景。",
+        "en": "Shortens aim lock delay for maximum hourly catches on clean, unobstructed water."
+      },
+      "v034_classic": {
+        "zh": "抛竿前先回正身体朝向，遇到红色禁抛提示提前中止重瞄，兼容旧手感。",
+        "en": "Aligns body heading before casting and aborts early on red invalid-cast indicators."
+      },
+      "mobile_refined": {
+        "zh": "放慢摇杆微调步幅，减少小鱼影或近岸窄水面推过头的概率。",
+        "en": "Uses finer aim micro-steps to avoid overshooting small shadows or narrow banks."
+      },
+      "center_recheck": {
+        "zh": "松手前二次复核浮漂预计落点与鱼影中心偏差，稳妥但单竿耗时略长。",
+        "en": "Re-verifies reticle-to-shadow alignment right before release; steadier with slightly slower casts."
+      },
+      "flick_cast": {
+        "zh": "锁定方向后单次快速直推蓄力，适合视野开阔的平直岸线。",
+        "en": "Pushes cast direction in one quick stroke; best suited for wide, straight shorelines."
+      }
+    },
+    "CoastalFish_CastStrategy": {
+      "v040_adaptive": {
+        "zh": "默认主力，自动适配晴天、晨昏与夜间反光并在线修正抛竿距离增益。",
+        "en": "Default choice; adapts across day, dusk, and night glare with online cast-distance tuning."
+      },
+      "v037_fast_precise": {
+        "zh": "压缩瞄准稳定等待时间，适合水面干净、追求每小时极限条数的场景。",
+        "en": "Shortens aim lock delay for maximum hourly catches on clean, unobstructed water."
+      },
+      "v034_classic": {
+        "zh": "抛竿前先回正身体朝向，遇到红色禁抛提示提前中止重瞄，兼容旧手感。",
+        "en": "Aligns body heading before casting and aborts early on red invalid-cast indicators."
+      },
+      "mobile_refined": {
+        "zh": "放慢摇杆微调步幅，减少小鱼影或近岸窄水面推过头的概率。",
+        "en": "Uses finer aim micro-steps to avoid overshooting small shadows or narrow banks."
+      },
+      "center_recheck": {
+        "zh": "松手前二次复核浮漂预计落点与鱼影中心偏差，稳妥但单竿耗时略长。",
+        "en": "Re-verifies reticle-to-shadow alignment right before release; steadier with slightly slower casts."
+      },
+      "flick_cast": {
+        "zh": "锁定方向后单次快速直推蓄力，适合视野开阔的平直岸线。",
+        "en": "Pushes cast direction in one quick stroke; best suited for wide, straight shorelines."
+      },
+      "adaptive_flick": {
+        "zh": "结合鱼影距离动态缩放快甩幅度，兼顾中远距抛竿响应速度。",
+        "en": "Scales quick-flick stroke length dynamically by shadow distance for mid-to-far casts."
+      },
+      "independent_reticle": {
+        "zh": "脱离角色朝向独立追踪水面白点准星，适合斜角站位补抛。",
+        "en": "Tracks the water reticle independently of character facing for angled bank positions."
+      }
+    },
+    "RiverFish_CastStrategy": {
+      "v040_adaptive": {
+        "zh": "默认主力，自动适配晴天、晨昏与夜间反光并在线修正抛竿距离增益。",
+        "en": "Default choice; adapts across day, dusk, and night glare with online cast-distance tuning."
+      },
+      "v037_fast_precise": {
+        "zh": "压缩瞄准稳定等待时间，适合水面干净、追求每小时极限条数的场景。",
+        "en": "Shortens aim lock delay for maximum hourly catches on clean, unobstructed water."
+      },
+      "v034_classic": {
+        "zh": "抛竿前先回正身体朝向，遇到红色禁抛提示提前中止重瞄，兼容旧手感。",
+        "en": "Aligns body heading before casting and aborts early on red invalid-cast indicators."
+      },
+      "mobile_refined": {
+        "zh": "放慢摇杆微调步幅，减少小鱼影或近岸窄水面推过头的概率。",
+        "en": "Uses finer aim micro-steps to avoid overshooting small shadows or narrow banks."
+      },
+      "center_recheck": {
+        "zh": "松手前二次复核浮漂预计落点与鱼影中心偏差，稳妥但单竿耗时略长。",
+        "en": "Re-verifies reticle-to-shadow alignment right before release; steadier with slightly slower casts."
+      },
+      "flick_cast": {
+        "zh": "锁定方向后单次快速直推蓄力，适合视野开阔的平直岸线。",
+        "en": "Pushes cast direction in one quick stroke; best suited for wide, straight shorelines."
+      }
+    },
+    "PondFish_CastStrategy": {
+      "v040_adaptive": {
+        "zh": "默认主力，自动适配晴天、晨昏与夜间反光并在线修正抛竿距离增益。",
+        "en": "Default choice; adapts across day, dusk, and night glare with online cast-distance tuning."
+      },
+      "v037_fast_precise": {
+        "zh": "压缩瞄准稳定等待时间，适合水面干净、追求每小时极限条数的场景。",
+        "en": "Shortens aim lock delay for maximum hourly catches on clean, unobstructed water."
+      },
+      "v034_classic": {
+        "zh": "抛竿前先回正身体朝向，遇到红色禁抛提示提前中止重瞄，兼容旧手感。",
+        "en": "Aligns body heading before casting and aborts early on red invalid-cast indicators."
+      },
+      "mobile_refined": {
+        "zh": "放慢摇杆微调步幅，减少小鱼影或近岸窄水面推过头的概率。",
+        "en": "Uses finer aim micro-steps to avoid overshooting small shadows or narrow banks."
+      },
+      "center_recheck": {
+        "zh": "松手前二次复核浮漂预计落点与鱼影中心偏差，稳妥但单竿耗时略长。",
+        "en": "Re-verifies reticle-to-shadow alignment right before release; steadier with slightly slower casts."
+      },
+      "flick_cast": {
+        "zh": "锁定方向后单次快速直推蓄力，适合视野开阔的平直岸线。",
+        "en": "Pushes cast direction in one quick stroke; best suited for wide, straight shorelines."
+      },
+      "adaptive_flick": {
+        "zh": "结合鱼影距离动态缩放快甩幅度，兼顾中远距抛竿响应速度。",
+        "en": "Scales quick-flick stroke length dynamically by shadow distance for mid-to-far casts."
+      },
+      "independent_reticle": {
+        "zh": "脱离角色朝向独立追踪水面白点准星，适合斜角站位补抛。",
+        "en": "Tracks the water reticle independently of character facing for angled bank positions."
+      }
+    },
+    "BazaarFish_CastStrategy": {
+      "v040_adaptive": {
+        "zh": "默认主力，自动适配晴天、晨昏与夜间反光并在线修正抛竿距离增益。",
+        "en": "Default choice; adapts across day, dusk, and night glare with online cast-distance tuning."
+      },
+      "v037_fast_precise": {
+        "zh": "压缩瞄准稳定等待时间，适合水面干净、追求每小时极限条数的场景。",
+        "en": "Shortens aim lock delay for maximum hourly catches on clean, unobstructed water."
+      },
+      "v034_classic": {
+        "zh": "抛竿前先回正身体朝向，遇到红色禁抛提示提前中止重瞄，兼容旧手感。",
+        "en": "Aligns body heading before casting and aborts early on red invalid-cast indicators."
+      },
+      "mobile_refined": {
+        "zh": "放慢摇杆微调步幅，减少小鱼影或近岸窄水面推过头的概率。",
+        "en": "Uses finer aim micro-steps to avoid overshooting small shadows or narrow banks."
+      },
+      "center_recheck": {
+        "zh": "松手前二次复核浮漂预计落点与鱼影中心偏差，稳妥但单竿耗时略长。",
+        "en": "Re-verifies reticle-to-shadow alignment right before release; steadier with slightly slower casts."
+      },
+      "flick_cast": {
+        "zh": "锁定方向后单次快速直推蓄力，适合视野开阔的平直岸线。",
+        "en": "Pushes cast direction in one quick stroke; best suited for wide, straight shorelines."
+      }
+    },
+    "SixPond_CastStrategy": {
+      "v040_adaptive": {
+        "zh": "默认主力，自动适配晴天、晨昏与夜间反光并在线修正抛竿距离增益。",
+        "en": "Default choice; adapts across day, dusk, and night glare with online cast-distance tuning."
+      },
+      "center_recheck": {
+        "zh": "松手前二次复核浮漂预计落点与鱼影中心偏差，稳妥但单竿耗时略长。",
+        "en": "Re-verifies reticle-to-shadow alignment right before release; steadier with slightly slower casts."
+      },
+      "adaptive_flick": {
+        "zh": "结合鱼影距离动态缩放快甩幅度，兼顾中远距抛竿响应速度。",
+        "en": "Scales quick-flick stroke length dynamically by shadow distance for mid-to-far casts."
+      },
+      "predictive_flick": {
+        "zh": "针对六池固定池宽预判鱼影游动提前量并在线收敛力度。",
+        "en": "Predicts fish movement lead across fixed six-pond widths with online force convergence."
+      }
+    },
+    "Fishing_TargetQuality": {
+      "all": {
+        "zh": "不挑体型与颜色，见鱼就钓，综合每小时条数与熟练度收益最高。",
+        "en": "Targets every detected fish shadow regardless of size or glow for highest hourly volume."
+      },
+      "gold_priority": {
+        "zh": "同屏存在金色稀有鱼影时优先瞄金鱼，无金鱼时照常钓普通鱼。",
+        "en": "Prioritizes golden fish shadows when visible and fishes normal shadows otherwise."
+      },
+      "golden": {
+        "zh": "只对金色光晕鱼影下竿，无金鱼时继续巡逻或等待，适合专刷稀有金鱼。",
+        "en": "Casts exclusively at golden-glow shadows and skips normal fish while patrolling or waiting."
+      }
+    },
+    "CoastalFish_TargetQuality": {
+      "all": {
+        "zh": "不挑体型与颜色，见鱼就钓，综合每小时条数与熟练度收益最高。",
+        "en": "Targets every detected fish shadow regardless of size or glow for highest hourly volume."
+      },
+      "gold_priority": {
+        "zh": "同屏存在金色稀有鱼影时优先瞄金鱼，无金鱼时照常钓普通鱼。",
+        "en": "Prioritizes golden fish shadows when visible and fishes normal shadows otherwise."
+      },
+      "golden": {
+        "zh": "只对金色光晕鱼影下竿，无金鱼时继续巡逻或等待，适合专刷稀有金鱼。",
+        "en": "Casts exclusively at golden-glow shadows and skips normal fish while patrolling or waiting."
+      }
+    },
+    "PondFish_TargetQuality": {
+      "all": {
+        "zh": "不挑体型与颜色，见鱼就钓，综合每小时条数与熟练度收益最高。",
+        "en": "Targets every detected fish shadow regardless of size or glow for highest hourly volume."
+      },
+      "gold_priority": {
+        "zh": "同屏存在金色稀有鱼影时优先瞄金鱼，无金鱼时照常钓普通鱼。",
+        "en": "Prioritizes golden fish shadows when visible and fishes normal shadows otherwise."
+      },
+      "golden": {
+        "zh": "只对金色光晕鱼影下竿，无金鱼时继续巡逻或等待，适合专刷稀有金鱼。",
+        "en": "Casts exclusively at golden-glow shadows and skips normal fish while patrolling or waiting."
+      }
+    },
+    "SixPond_TargetQuality": {
+      "all": {
+        "zh": "不挑体型与颜色，见鱼就钓，综合每小时条数与熟练度收益最高。",
+        "en": "Targets every detected fish shadow regardless of size or glow for highest hourly volume."
+      },
+      "gold_priority": {
+        "zh": "同屏存在金色稀有鱼影时优先瞄金鱼，无金鱼时照常钓普通鱼。",
+        "en": "Prioritizes golden fish shadows when visible and fishes normal shadows otherwise."
+      },
+      "gold_only": {
+        "zh": "只对金色鱼影下竿，其余普通鱼影直接跳过换站。",
+        "en": "Casts only at golden fish shadows and moves to the next pond station otherwise."
+      }
+    },
+    "CoastalFish_NavMode": {
+      "coastal_visual": {
+        "zh": "到海边后不开大地图，纯靠视觉水岸线贴海巡钓，遇栈桥和礁石自动绕行掉头。",
+        "en": "Hugs the shoreline purely by vision without opening the map, turning around piers and reefs."
+      },
+      "map_patrol": {
+        "zh": "全程读取本地缓存岛屿地图的外海路点推进，需先完成初始化岛屿地图。",
+        "en": "Follows cached outer-coast waypoints from your local island map; requires prior map initialization."
+      },
+      "white_line": {
+        "zh": "沿你在海边自行铺设的连续白线或指定地砖巡钓。",
+        "en": "Follows a continuous player-paved white line or road tile path along the coast."
+      }
+    },
+    "CoastalFish_ContinuousSprint": {
+      "smart": {
+        "zh": "平直海岸自动疾跑赶路，遇急弯、深水边缘或绕礁时自动收速防冲过头（需多指后端）。",
+        "en": "Sprints on straightaways and slows automatically for sharp bends, deep water, or reef detours."
+      },
+      "always": {
+        "zh": "全程按住疾跑推进，空旷直滩最快，但窄湾或碎礁多时容易冲过鱼点。",
+        "en": "Maintains continuous sprint; fastest on flat beaches but can overshoot fish on jagged bays."
+      },
+      "off": {
+        "zh": "全程常速步行不点疾跑，停步瞄鱼最稳，适合短海岸或无障碍单指模式。",
+        "en": "Walks at normal speed without sprinting for steady aim stops on short shores or Accessibility mode."
+      }
+    },
+    "CoastalFish_ShoreMode": {
+      "contour_2d": {
+        "zh": "基于二维水岸距离场贴岸行走，自动忽略海湾对岸水面，减少凹湾死角卡顿。",
+        "en": "Tracks a 2D shoreline distance field and ignores opposite-shore water across bays."
+      },
+      "legacy_1d": {
+        "zh": "旧版一维水平扫描线寻岸，仅在特殊地形需对比回退时选用。",
+        "en": "Legacy 1D horizontal scanline tracking kept as a compatibility fallback."
+      }
+    },
+    "CoastalFish_VisitUnstuck": {
+      "on": {
+        "zh": "长时间卡死或无鱼超时时，自动拜访离线好友/指定星码星球再回家重走海岸续钓。",
+        "en": "Visits an offline friend or Star Code planet and returns home to reset position when stuck."
+      }
+    },
+    "CoastalFish_PatrolOnly": {
+      "on": {
+        "zh": "只沿海岸来回走位测试绕礁与栈桥掉头，不掏鱼竿也不停步下竿。",
+        "en": "Walks the shoreline loop to test obstacle bypass and pier turns without equipping the rod."
+      }
+    },
+    "RiverFish_NavMode": {
+      "river_visual": {
+        "zh": "利用河道水域分割模型沿天然河岸视觉巡钓，无需铺设白线。",
+        "en": "Uses river water segmentation to patrol natural riverbanks visually without white lines."
+      },
+      "map_patrol": {
+        "zh": "按本地缓存岛屿地图的内陆河岸路点推进。",
+        "en": "Patrols river waypoints generated from your cached local island map."
+      },
+      "white_line": {
+        "zh": "沿河岸铺设的白线或指定路面中线巡钓。",
+        "en": "Follows a player-laid white line or paved road along the riverbank."
+      }
+    },
+    "PondFish_NavMode": {
+      "white_line": {
+        "zh": "沿鱼塘边铺好的白线、地砖或水岸线低头巡钓，到点停步二次复认鱼影。",
+        "en": "Follows your pond-side white line, road tiles, or bank edge without opening the world map."
+      },
+      "map_patrol": {
+        "zh": "借助本地缓存地图路点在鱼塘间巡逻，适合未铺设连续路面的鱼塘。",
+        "en": "Navigates pond waypoints using the cached island map when no continuous path is paved."
+      }
+    },
+    "PondFish_PatrolSource": {
+      "white_line": {
+        "zh": "识别耕种土路上的绿茵场白线（或下方所选铺路材质）中线稳定推进。",
+        "en": "Tracks the centerline of your Pitch White Line or selected paved road material."
+      },
+      "white_line_legacy": {
+        "zh": "旧版白线循迹参数，仅在新版拐角手感不适配已有旧鱼塘时回退使用。",
+        "en": "Legacy white-line follower parameters for older pond layouts."
+      },
+      "water_edge": {
+        "zh": "冬季积雪盖住白线时改沿鱼塘水岸边缘走，连续丢岸 3 次自动回退白线保底。",
+        "en": "Follows the pond water edge when snow covers white lines, falling back to white line if lost."
+      },
+      "inner_bank": {
+        "zh": "无需铺白线，适合多段鱼塘围出中央草地的布局，自动凸包修整凹岸并处理塘间岔路。",
+        "en": "Walks multi-pond inner grass banks without white lines, smoothing coves and inter-pond forks."
+      }
+    },
+    "PondFish_LineModel": {
+      "v7": {
+        "zh": "480x288 四类多光照分割模型，可同时区分夜间深紫温泉水、白线、木桥与耕土。",
+        "en": "480x288 4-class multi-lighting model separating night hot-spring water, white lines, bridges, and soil."
+      },
+      "cv": {
+        "zh": "不加载 ONNX 模型，纯靠传统颜色阈值寻线，适合极低内存设备排障。",
+        "en": "Pure color-threshold CV tracking without loading ONNX models for low-memory troubleshooting."
+      }
+    },
+    "SixPond_TurboCastV4": {
+      "on": {
+        "zh": "启用双排六池专属预偏镜、微转面向与并发换站极速抛竿，自动接管下方常规抛竿策略。",
+        "en": "Enables six-pond pre-biased camera angles and fast station transitions, overriding standard cast strategy."
+      }
+    },
+    "SixPond_TravelFood": {
+      "on": {
+        "zh": "趁长跨换边的步行间隙提前检测低体力并吃食，省去站定抛竿前的停顿。",
+        "en": "Checks stamina and eats while walking across pond rows to save pre-cast pause time."
+      }
+    },
+    "SixPond_RouteOnly": {
+      "on": {
+        "zh": "空手按 a1->a2->b1->b2 顺时针走完 1 圈检验六池台面转向，不抛竿不吃食。",
+        "en": "Walks one clockwise lap (a1->a2->b1->b2) without casting or eating to verify deck geometry."
+      }
+    },
+    "CoastalPickup_NavMode": {
+      "hybrid_pd_map": {
+        "zh": "读取缓存地图定位全岛宽浅滩做多趟弓字形扫滩，自动跳过不刷生物的窄浪带；无缓存自动回退纯视觉。",
+        "en": "Uses cached map terrain for multi-pass serpentine sweeps on wide shoals, falling back to visual P/PD if uncached."
+      },
+      "coastal_visual": {
+        "zh": "零开图紧贴浪线纯视觉巡航，专职配合赶海钳抓滩涂生物，不绕内陆捡贝壳与珊瑚枝。",
+        "en": "Map-free waterline hugging dedicated to clamming tongs; skips inland shell and coral detours."
+      },
+      "map_patrol": {
+        "zh": "严格按缓存岛屿地图生成的沙滩路点顺序推进巡滩。",
+        "en": "Follows cached beach waypoints sequentially around the island."
+      },
+      "white_line": {
+        "zh": "沿玩家在沙滩铺设的白线或地砖路线巡逻拾取。",
+        "en": "Follows a player-laid white line or road tile route along the beach."
+      }
+    },
+    "CoastalPickup_FilterMode": {
+      "shell_coral": {
+        "zh": "只捡海滩贝壳与珊瑚枝，避免误捡杂物或频繁误触路边交互点。",
+        "en": "Picks up shells and coral branches only, avoiding clutter and stray interact prompts."
+      },
+      "none": {
+        "zh": "完全关闭地面拾取，仅保留联动钳子抓赶海生物。",
+        "en": "Skips ground pickups entirely so the run focuses solely on clamming tongs."
+      }
+    },
+    "Wood_RouteStyle": {
+      "white_line": {
+        "zh": "标准免建图方案：沿「耕种土路 + 绿茵场白线」俯视巡走，识别「原始沙土路」停步挥斧。",
+        "en": "Map-free standard layout: follows Tilled Dirt + Pitch White Line and chops at Raw Sand spots."
+      },
+      "low_angle_backward": {
+        "zh": "压低镜头倒退沿白线走，避开南侧密集高大树冠对地面白线的遮挡（实验性）。",
+        "en": "Walks backward at a low camera pitch so tall south-side canopies do not block the white line."
+      },
+      "orchard_select": {
+        "zh": "按下方粘贴的林区选树码结合地图坐标定点巡收指定果树或树木。",
+        "en": "Harvests specific trees by coordinate using an exported orchard selection code."
+      }
+    },
+    "Wood_LineWalk": {
+      "forward": {
+        "zh": "角色面朝白线前进方向直走，兼顾白线左右两侧树木。",
+        "en": "Walks forward facing down the white line, covering trees on both sides."
+      },
+      "side_left": {
+        "zh": "镜头横移面向白线左侧树排横走，防止高树冠挡住脚下路线。",
+        "en": "Strafes sideways facing trees on the left side of the white line to keep the path visible."
+      },
+      "side_right": {
+        "zh": "镜头横移面向白线右侧树排横走，防止高树冠挡住脚下路线。",
+        "en": "Strafes sideways facing trees on the right side of the white line to keep the path visible."
+      }
+    },
+    "WoodcutPickup_WalkMode": {
+      "forward": {
+        "zh": "沿林区白线正向步行清扫遗留木材与果实，连续两圈无新掉落自动收工。",
+        "en": "Walks forward along the orchard white line to sweep drops, stopping after 2 empty laps."
+      },
+      "side": {
+        "zh": "面向单侧树排横向平移拾取，减少树冠遮挡。",
+        "en": "Sidesteps facing the tree row to spot and collect drops under dense canopies."
+      },
+      "low_angle": {
+        "zh": "低俯角倒走巡线拾取，适合南侧高树林区。",
+        "en": "Walks backward at a low camera angle to keep the white line clear of south canopies."
+      }
+    },
+    "Flower_LineDetector": {
+      "ai": {
+        "zh": "使用语义分割模型区分地面白线与白百合等浅色花朵，防花丛诱偏路线。",
+        "en": "Uses semantic segmentation to separate ground white lines from white lilies and pale petals."
+      },
+      "cv": {
+        "zh": "传统颜色阈值找白线，省算力但路边种满白花时可能受干扰。",
+        "en": "Lightweight color-threshold tracking; faster on low-end phones but sensitive to white flowers."
+      }
+    },
+    "Flower_DeadEndMode": {
+      "stop": {
+        "zh": "走到白线尽头且左右无拐角分支时直接完成收工。",
+        "en": "Finishes the task cleanly upon reaching an open white-line dead end."
+      },
+      "uturn": {
+        "zh": "到尽头原地 180 度掉头往返补采一趟后收工。",
+        "en": "Turns 180 degrees at the end for one return harvesting pass before stopping."
+      },
+      "loop": {
+        "zh": "在白线两端之间持续掉头往返循环，直到达最长运行时长上限。",
+        "en": "Loops back and forth continuously between path ends until the time cap is reached."
+      }
+    },
+    "FlowerPlacement_Mode": {
+      "place": {
+        "zh": "在装修或种花界面读取下方摆阵 JSON，自动按网格拖放花株并支持断点续摆。",
+        "en": "Drags flower plants onto grid cells according to the Flower Workbench layout JSON."
+      },
+      "scan": {
+        "zh": "只读翻页统计背包现有各色花株数量，供杂交种花工作台规划排阵。",
+        "en": "Scans held flower plant counts read-only so Flower Workbench can plan layouts."
+      }
+    },
+    "Pickup_TriggerMode": {
+      "tap": {
+        "zh": "识别到交互胶囊单击一次，适合沙滩贝壳、珊瑚枝与常规地面拾取。",
+        "en": "Taps the interact prompt once; best for beach shells, coral branches, and loose items."
+      },
+      "hold": {
+        "zh": "长按交互胶囊触发范围采收，适合花圃批量采花。",
+        "en": "Holds the interact prompt for area harvesting across flowerbeds."
+      },
+      "step_forward": {
+        "zh": "轻推摇杆向前迈半步边走边捡，适合砍树后散落一地的木头与果子。",
+        "en": "Nudges forward slightly while tapping pickup to sweep scattered timber and fruit drops."
+      }
+    },
+    "Explore_PickupMode": {
+      "tap": {
+        "zh": "识别到交互胶囊单击一次，适合沙滩贝壳、珊瑚枝与常规地面拾取。",
+        "en": "Taps the interact prompt once; best for beach shells, coral branches, and loose items."
+      },
+      "hold": {
+        "zh": "长按交互胶囊触发范围采收，适合花圃批量采花。",
+        "en": "Holds the interact prompt for area harvesting across flowerbeds."
+      },
+      "step_forward": {
+        "zh": "轻推摇杆向前迈半步边走边捡，适合砍树后散落一地的木头与果子。",
+        "en": "Nudges forward slightly while tapping pickup to sweep scattered timber and fruit drops."
+      }
+    },
+    "Dialogue_PauseOnChoice": {
+      "on": {
+        "zh": "遇到剧情分支或任务选项胶囊时立即停手，留给你亲自决定选项。",
+        "en": "Pauses whenever dialogue choice pills appear so you can pick the branch yourself."
+      },
+      "off": {
+        "zh": "自动点选分支推进，同时开启内置敏感词黑名单（避开去街市、星海旅行、送礼、购买等）。",
+        "en": "Auto-selects dialogue branches while blocking sensitive options like travel, gifting, or shops."
+      }
+    },
+    "Explore_PauseOnChoice": {
+      "on": {
+        "zh": "遇到剧情分支或任务选项胶囊时立即停手，留给你亲自决定选项。",
+        "en": "Pauses whenever dialogue choice pills appear so you can pick the branch yourself."
+      },
+      "off": {
+        "zh": "自动点选分支推进，同时开启内置敏感词黑名单（避开去街市、星海旅行、送礼、购买等）。",
+        "en": "Auto-selects dialogue branches while blocking sensitive options like travel, gifting, or shops."
+      }
+    },
+    "Cooking_Mode": {
+      "auto_cook": {
+        "zh": "按做菜规划或当前灶台菜谱自动点满 5 份连续开火，双帧校验品质且永不烧炫彩食材。",
+        "en": "Maxes batch count to 5 and cooks continuously with 2-frame quality checks and Radiant blocks."
+      },
+      "assist_only": {
+        "zh": "不主动选菜开火，仅在你手点烹饪后自动跳过过场动画并确认出锅。",
+        "en": "Waits for manual cooking starts and only skips animations and confirms finished dishes."
+      }
+    },
+    "Cooking_StopWhenDailyFull": {
+      "Yes": {
+        "zh": "开火前检测到「今日熟练度已满」即停做该菜（规划模式下自动切下一道菜）。",
+        "en": "Stops cooking the current dish once Daily Proficiency Full appears and advances the plan."
+      }
+    },
+    "ValueCook_Least": {
+      "best": {
+        "zh": "只挑完美熟练度 x1.2 四舍五入后每锅净多赚 +0.4 碎钱的组合，单位食材溢价最高。",
+        "en": "Cooks only ingredient combos that gain +0.4 extra rounded coins under x1.2 perfect mastery."
+      },
+      "good": {
+        "zh": "放宽到每锅多赚 +0.2 碎钱及以上的组合，可消化的富余食材更多。",
+        "en": "Allows combos gaining +0.2 or more rounded coins per pot to process larger surplus stocks."
+      },
+      "even": {
+        "zh": "只要凑整后不比单卖原材亏（>= 0）就批量做成菜。",
+        "en": "Cooks any combo that breaks even or gains coins (>= 0) compared with raw ingredient value."
+      }
+    },
+    "RecipeExplore_Mode": {
+      "hint": {
+        "zh": "纯只读提取可探索菜谱提示回传工作台，零点击开火、零食材消耗。",
+        "en": "Read-only extraction of recipe hints back to Recipe Workbench with zero ingredient cost."
+      },
+      "current": {
+        "zh": "仅对灶台当前选中的这一道未掌握菜谱执行一次受护栏保护的探索。",
+        "en": "Explores only the single currently selected recipe under quality and reserve guardrails."
+      },
+      "pending": {
+        "zh": "按工作台标记的待掌握清单批量解锁新菜谱，自动跳过炫彩与库存不足项。",
+        "en": "Batch-unlocks pending unmastered recipes while enforcing reserve and crab guardrails."
+      },
+      "catalog": {
+        "zh": "依次遍历全部 4 个菜谱页签扫描并探索所有材料充足的未掌握菜谱。",
+        "en": "Scans all 4 recipe tabs sequentially to unlock every unmastered dish with sufficient stock."
+      }
+    },
+    "GlenSell_QuotaMode": {
+      "TodayQuota": {
+        "zh": "仅按今日账本实际钓获条数勾选对应数量，不动以前攒下的老库存。",
+        "en": "Preselects up to today's recorded catch counts without dipping into older stored stock."
+      },
+      "Unlimited": {
+        "zh": "凡是今日钓到过的鱼种均不限数量勾选（仍遵守下方每格独立保留条数）。",
+        "en": "Preselects all stacks of species caught today without cap, honoring per-slot reserves."
+      },
+      "AllSpecies": {
+        "zh": "扫描背包全部鱼种勾选出售，并强制每个背包格至少留底 1 条防清仓。",
+        "en": "Preselects across all fish species in your bag while forcing at least 1 kept per slot."
+      }
+    },
+    "GlenSell_ExcludeUndonated": {
+      "Yes": {
+        "zh": "识别到绿色「未捐赠」角标自动跳过，避免卖掉还没捐给万象收藏的新鱼。",
+        "en": "Skips stacks carrying the green Undonated badge so uncollected Omnidex species stay safe."
+      }
+    },
+    "GlenSell_ExcludeRadiant": {
+      "Yes": {
+        "zh": "自动跳过带焕彩变异词条的高价值稀有鱼。",
+        "en": "Skips high-value Radiant variant fish during preselection."
+      }
+    },
+    "GlenSellDishes_Mode": {
+      "scan": {
+        "zh": "只读遍历格连出售页每格料理售价与体力，回传菜谱工作台「料理处置」面板。",
+        "en": "Scans per-slot dish prices and stamina read-only into Recipe Workbench's Dish Disposal tab."
+      },
+      "preselect": {
+        "zh": "按工作台下发的处置方案逐份核对单价后自动打钩，底层硬锁绝不点出售按钮。",
+        "en": "Checks dishes matching your disposal plan after verifying unit prices; never taps Sell."
+      }
+    },
+    "GlenSellDishes_ProtectBuff": {
+      "Yes": {
+        "zh": "自动跳过附带增益效果的功能料理，防止当普通回体菜误卖。",
+        "en": "Skips dishes with active buff effects during sell preselection."
+      }
+    },
+    "GlenSellDishes_ProtectMiracle": {
+      "Yes": {
+        "zh": "自动跳过稀有「奇迹的盛宴」料理。",
+        "en": "Skips rare Miracle Feast dishes during sell preselection."
+      }
+    },
+    "DailyNeighbor_GiftCategory": {
+      "auto": {
+        "zh": "按每位友邻喜好分打分，优先搜种植材料/消耗品/生物，必要时扩展到家具服饰（全程保护炫彩与非白名单金品）。",
+        "en": "Scores all 6 bag tabs by neighbor preference, prioritizing crops/food/creatures while protecting Radiant items."
+      }
+    },
+    "NpcChat_NavMode": {
+      "auto": {
+        "zh": "先看面前交互胶囊或当前对话，不在跟前时自动开地图与信标寻路找人。",
+        "en": "Checks nearby prompts first and pathfinds via map and beacon if the neighbor is away."
+      },
+      "nearby_only": {
+        "zh": "绝不推摇杆移动角色，仅与身旁可交互友邻原地刷对话轮数，适合室内面对面启动。",
+        "en": "Never moves your character; chats in place with an adjacent neighbor, ideal indoors."
+      }
+    },
+    "MapInit_TerrainSource": {
+      "a_plus_b": {
+        "zh": "融合大地图全景拼接（识树与地标）与游戏底层地形缓存（真实高程与台阶通行性），精度最高。",
+        "en": "Fuses stitched map screenshots (trees/landmarks) with game terrain cache (true elevation/walkability)."
+      },
+      "a_only": {
+        "zh": "只截大地图拼全景识树，不读取游戏地形缓存文件，不含高程坡度数据。",
+        "en": "Stitches map screenshots for trees without reading local terrain elevation cache files."
+      },
+      "b_only": {
+        "zh": "只解析游戏地形缓存生成可通行路网，不截大地图，因此不含果树与树木点位。",
+        "en": "Reads terrain walkability cache only without map screenshots; excludes tree locations."
+      }
+    },
+    "MapUpdate_TerrainSource": {
+      "a_plus_b": {
+        "zh": "融合大地图全景拼接（识树与地标）与游戏底层地形缓存（真实高程与台阶通行性），精度最高。",
+        "en": "Fuses stitched map screenshots (trees/landmarks) with game terrain cache (true elevation/walkability)."
+      },
+      "a_only": {
+        "zh": "只截大地图拼全景识树，不读取游戏地形缓存文件，不含高程坡度数据。",
+        "en": "Stitches map screenshots for trees without reading local terrain elevation cache files."
+      },
+      "b_only": {
+        "zh": "只解析游戏地形缓存生成可通行路网，不截大地图，因此不含果树与树木点位。",
+        "en": "Reads terrain walkability cache only without map screenshots; excludes tree locations."
+      }
+    },
+    "MapInit_SweepMode": {
+      "flat_grid": {
+        "zh": "自动开区域负荷网格并放大到最大档，从西南角按 16x16 区块逐格拉正拼接，畸变最小。",
+        "en": "Enables region-load grid at max zoom and stitches 16x16 blocks from the southwest with minimal distortion."
+      },
+      "adaptive_ocean": {
+        "zh": "缩放到最小档按四边见海自适应扫图并用球面反投影校正，速度快。",
+        "en": "Sweeps at minimum zoom until ocean borders appear on all 4 sides with spherical unprojection."
+      },
+      "fixed_grid": {
+        "zh": "按固定行列蛇形平移截屏拼接，作为特殊比例下的兜底方案。",
+        "en": "Captures a fixed row-by-column serpentine grid as a fallback sweep mode."
+      }
+    },
+    "MapUpdate_SweepMode": {
+      "flat_grid": {
+        "zh": "自动开区域负荷网格并放大到最大档，从西南角按 16x16 区块逐格拉正拼接，畸变最小。",
+        "en": "Enables region-load grid at max zoom and stitches 16x16 blocks from the southwest with minimal distortion."
+      },
+      "adaptive_ocean": {
+        "zh": "缩放到最小档按四边见海自适应扫图并用球面反投影校正，速度快。",
+        "en": "Sweeps at minimum zoom until ocean borders appear on all 4 sides with spherical unprojection."
+      },
+      "fixed_grid": {
+        "zh": "按固定行列蛇形平移截屏拼接，作为特殊比例下的兜底方案。",
+        "en": "Captures a fixed row-by-column serpentine grid as a fallback sweep mode."
+      }
+    },
+    "Blueprint_ExecutionMode": {
+      "dry_run": {
+        "zh": "纯只读比对当前岛屿与蓝图包的三方差分并输出分批预演报告，零触控不落一砖。",
+        "en": "Read-only 3-way diff and batch plan preview with zero in-game touch inputs."
+      },
+      "verified_batch": {
+        "zh": "通过岛型强绑定与实机视觉标定门禁后，按每批上限格数分批落点并逐批核验（门禁未过自动阻断）。",
+        "en": "Executes verified batches only after passing island-binding and live visual calibration gates."
+      }
+    },
+    "Blueprint_ConflictPolicy": {
+      "pause_on_any": {
+        "zh": "遇到任何冲突格或状态未知格立即暂停施工，交由人工检查。",
+        "en": "Pauses immediately whenever any conflicting or unknown cell state is detected."
+      },
+      "skip_unknown_safe_only": {
+        "zh": "跳过状态未知格继续处理确认安全的待建格，但遇到 KEEP 保护区与明确冲突仍硬拦截。",
+        "en": "Skips unknown cells to build verified safe cells while still hard-blocking KEEP zones and conflicts."
+      }
+    },
+    "AutoRecovery_CustomMovement": {
+      "visit_return_move": {
+        "zh": "打开手机拜访好友或指定星码星球后返航本岛码头，再按下方 JSON 步进走开。",
+        "en": "Visits a friend or Star Code planet, returns to your home pier, then runs custom move steps."
+      },
+      "in_place_move": {
+        "zh": "不开手机不飞岛，直接原地按下方 JSON 方向与秒数走位脱困，适合岸边轻度卡视角。",
+        "en": "Skips planet visits and runs your custom directional steps right in place to clear minor snags."
+      }
+    },
+    "CoastalFish_CheckpointDensity": {
+      "low": {
+        "zh": "拉长两次开大地图校准之间的步行距离，路线空旷时耗时更短。",
+        "en": "Opens the world map less often during navigation for faster travel on open terrain."
+      },
+      "medium": {
+        "zh": "按标准步距定期开图核对位置，兼顾走位精度与开图开销。",
+        "en": "Balances periodic map position checks against travel speed on typical island layouts."
+      },
+      "high": {
+        "zh": "缩短步距频繁开图纠偏，适合台阶多、窄桥或高差复杂的地形。",
+        "en": "Verifies map coordinates frequently to stay on track across stairs, bridges, and tight ledges."
+      }
+    },
+    "RiverFish_CheckpointDensity": {
+      "low": {
+        "zh": "拉长两次开大地图校准之间的步行距离，路线空旷时耗时更短。",
+        "en": "Opens the world map less often during navigation for faster travel on open terrain."
+      },
+      "medium": {
+        "zh": "按标准步距定期开图核对位置，兼顾走位精度与开图开销。",
+        "en": "Balances periodic map position checks against travel speed on typical island layouts."
+      },
+      "high": {
+        "zh": "缩短步距频繁开图纠偏，适合台阶多、窄桥或高差复杂的地形。",
+        "en": "Verifies map coordinates frequently to stay on track across stairs, bridges, and tight ledges."
+      }
+    },
+    "PondFish_CheckpointDensity": {
+      "low": {
+        "zh": "拉长两次开大地图校准之间的步行距离，路线空旷时耗时更短。",
+        "en": "Opens the world map less often during navigation for faster travel on open terrain."
+      },
+      "medium": {
+        "zh": "按标准步距定期开图核对位置，兼顾走位精度与开图开销。",
+        "en": "Balances periodic map position checks against travel speed on typical island layouts."
+      },
+      "high": {
+        "zh": "缩短步距频繁开图纠偏，适合台阶多、窄桥或高差复杂的地形。",
+        "en": "Verifies map coordinates frequently to stay on track across stairs, bridges, and tight ledges."
+      }
+    },
+    "CoastalPickup_CheckpointDensity": {
+      "low": {
+        "zh": "拉长两次开大地图校准之间的步行距离，路线空旷时耗时更短。",
+        "en": "Opens the world map less often during navigation for faster travel on open terrain."
+      },
+      "medium": {
+        "zh": "按标准步距定期开图核对位置，兼顾走位精度与开图开销。",
+        "en": "Balances periodic map position checks against travel speed on typical island layouts."
+      },
+      "high": {
+        "zh": "缩短步距频繁开图纠偏，适合台阶多、窄桥或高差复杂的地形。",
+        "en": "Verifies map coordinates frequently to stay on track across stairs, bridges, and tight ledges."
+      }
+    },
+    "Wood_CheckpointDensity": {
+      "low": {
+        "zh": "拉长两次开大地图校准之间的步行距离，路线空旷时耗时更短。",
+        "en": "Opens the world map less often during navigation for faster travel on open terrain."
+      },
+      "medium": {
+        "zh": "按标准步距定期开图核对位置，兼顾走位精度与开图开销。",
+        "en": "Balances periodic map position checks against travel speed on typical island layouts."
+      },
+      "high": {
+        "zh": "缩短步距频繁开图纠偏，适合台阶多、窄桥或高差复杂的地形。",
+        "en": "Verifies map coordinates frequently to stay on track across stairs, bridges, and tight ledges."
+      }
+    },
+    "Flower_CheckpointDensity": {
+      "low": {
+        "zh": "拉长两次开大地图校准之间的步行距离，路线空旷时耗时更短。",
+        "en": "Opens the world map less often during navigation for faster travel on open terrain."
+      },
+      "medium": {
+        "zh": "按标准步距定期开图核对位置，兼顾走位精度与开图开销。",
+        "en": "Balances periodic map position checks against travel speed on typical island layouts."
+      },
+      "high": {
+        "zh": "缩短步距频繁开图纠偏，适合台阶多、窄桥或高差复杂的地形。",
+        "en": "Verifies map coordinates frequently to stay on track across stairs, bridges, and tight ledges."
+      }
+    },
+    "Nav_CheckpointDensity": {
+      "low": {
+        "zh": "拉长两次开大地图校准之间的步行距离，路线空旷时耗时更短。",
+        "en": "Opens the world map less often during navigation for faster travel on open terrain."
+      },
+      "medium": {
+        "zh": "按标准步距定期开图核对位置，兼顾走位精度与开图开销。",
+        "en": "Balances periodic map position checks against travel speed on typical island layouts."
+      },
+      "high": {
+        "zh": "缩短步距频繁开图纠偏，适合台阶多、窄桥或高差复杂的地形。",
+        "en": "Verifies map coordinates frequently to stay on track across stairs, bridges, and tight ledges."
+      }
+    }
+  }
+}

@@ -352,6 +352,11 @@ interface AppSettingsGateway {
         get() = DEFAULT_DISABLE_LIVE_PREVIEW_FLOW
     suspend fun setDisableLivePreview(disabled: Boolean) = Unit
 
+    /** L0 首次启动 90 秒三步分流向导是否已完成或跳过（默认 false，严禁加入 PORTABLE_SETTINGS）。 */
+    val firstRunWizardCompleted: StateFlow<Boolean>
+        get() = DEFAULT_FIRST_RUN_WIZARD_COMPLETED_FLOW
+    suspend fun setFirstRunWizardCompleted(completed: Boolean) = Unit
+
     fun fishDetLutConfigSnapshot(): FishDetLutConfig = FishDetLutConfig(
         enabled = fishDetLutEnabled.value,
         mode = fishDetLutMode.value,
@@ -411,6 +416,7 @@ interface AppSettingsGateway {
         private val DEFAULT_VOLUME_KEY_EMERGENCY_STOP_FLOW = MutableStateFlow(true)
         private val DEFAULT_BLACK_SCREENSAVER_AUTO_FLOW = MutableStateFlow(false)
         private val DEFAULT_DISABLE_LIVE_PREVIEW_FLOW = MutableStateFlow(false)
+        private val DEFAULT_FIRST_RUN_WIZARD_COMPLETED_FLOW = MutableStateFlow(false)
         private val DEFAULT_GITHUB_TOKEN_FLOW = MutableStateFlow("")
     }
 }

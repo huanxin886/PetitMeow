@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.stats
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -136,6 +137,7 @@ internal fun FishingStatsTopAppBar(
                     modifier = Modifier.size(MaaDesignTokens.IconSize.md),
                 )
             }
+            PetitHelpButton(workbenchId = "harvest_stats")
         },
     )
 }

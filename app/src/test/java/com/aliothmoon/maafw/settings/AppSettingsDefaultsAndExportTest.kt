@@ -52,6 +52,7 @@ class AppSettingsDefaultsAndExportTest {
         assertEquals("false", defaults.autoRelaunchResetAttemptsOnRecovery)
         assertEquals("true", defaults.skipStartAppWhenInWorld)
         assertEquals("", defaults.githubToken)
+        assertFalse(defaults.firstRunWizardCompleted)
     }
 
     @Test
@@ -141,6 +142,10 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(
             "githubToken is a local secret credential and must NEVER be exported in PORTABLE_SETTINGS",
             AppSettingsSchema.githubToken.name in portableKeys,
+        )
+        assertFalse(
+            "firstRunWizardCompleted is local onboarding state and must NEVER be exported in PORTABLE_SETTINGS",
+            AppSettingsSchema.firstRunWizardCompleted.name in portableKeys,
         )
         assertTrue(
             "themeStyle must remain in PORTABLE_SETTINGS for cross-device backup",
@@ -289,6 +294,11 @@ class AppSettingsDefaultsAndExportTest {
         assertFalse(gateway.autoRelaunchOnUnexpectedTaskFailure.value)
         assertFalse(gateway.autoRelaunchResetAttemptsOnRecovery.value)
         assertTrue(gateway.skipStartAppWhenInWorld.value)
+        assertFalse(gateway.firstRunWizardCompleted.value)
+        gateway.setFirstRunWizardCompleted(true)
+        assertTrue(gateway.firstRunWizardCompleted.value)
+        gateway.resetAllDefaults()
+        assertFalse(gateway.firstRunWizardCompleted.value)
     }
 
     @Test

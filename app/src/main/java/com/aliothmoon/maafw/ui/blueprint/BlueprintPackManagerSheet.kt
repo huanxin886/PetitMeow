@@ -69,6 +69,7 @@ import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.components.MaaModalSheet
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaSheetHeader
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -193,6 +194,7 @@ fun BlueprintPackManagerSheet(
             MaaSheetHeader(
                 title = stringResource(R.string.blueprint_mgr_title),
                 onClose = onDismiss,
+                trailing = { PetitHelpButton(workbenchId = "blueprint") },
             )
             Text(
                 text = stringResource(R.string.blueprint_mgr_subtitle),

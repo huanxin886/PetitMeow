@@ -92,6 +92,9 @@ fun TasksScreen(
     onExportLogs: () -> Unit,
     onIntent: (SessionIntent) -> Unit,
     onJumpSettingAnchor: (String) -> Unit = {},
+    onOpenHelpCenter: () -> Unit = {},
+    pendingSearchTaskId: String? = null,
+    onConsumePendingSearchTaskId: () -> Unit = {},
     backendMode: String = "",
     activeVirtualDisplayId: Int = DefaultDisplayConfig.DISPLAY_NONE,
     isFloatingMinimapActive: Boolean = false,
@@ -158,6 +161,9 @@ fun TasksScreen(
                 onExportLogs = onExportLogs,
                 onIntent = onIntent,
                 onJumpSettingAnchor = onJumpSettingAnchor,
+                onOpenHelpCenter = onOpenHelpCenter,
+                pendingSearchTaskId = pendingSearchTaskId,
+                onConsumePendingSearchTaskId = onConsumePendingSearchTaskId,
                 backendMode = backendMode,
                 activeVirtualDisplayId = activeVirtualDisplayId,
                 isFloatingMinimapActive = isFloatingMinimapActive,
@@ -200,6 +206,9 @@ private fun TasksContent(
     onExportLogs: () -> Unit,
     onIntent: (SessionIntent) -> Unit,
     onJumpSettingAnchor: (String) -> Unit,
+    onOpenHelpCenter: () -> Unit,
+    pendingSearchTaskId: String?,
+    onConsumePendingSearchTaskId: () -> Unit,
     backendMode: String,
     activeVirtualDisplayId: Int,
     isFloatingMinimapActive: Boolean,
@@ -241,6 +250,14 @@ private fun TasksContent(
     val searchLocation = pendingSearchLocation()
     LaunchedEffect(searchLocation) {
         if (searchLocation == SettingLocation.TasksQuickOptions) showQuickOptions = true
+    }
+
+    // 统一搜索点击任务或任务参数后切到队列并透传至 TaskWorkspace 弹出对应参数抽屉
+    LaunchedEffect(pendingSearchTaskId) {
+        val target = pendingSearchTaskId?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
+        activeSubTab = TasksSubTab.QUEUE
+        pendingEditTaskId = target
+        onConsumePendingSearchTaskId()
     }
 
     // 小窗里只让出画面，本页其余部分照常组合——拆掉的话展开时要整页重组，
@@ -352,6 +369,7 @@ private fun TasksContent(
                         enabledTaskCount = enabledTaskCount,
                         runLog = runLog,
                         onSelectTab = { activeSubTab = it },
+                        onOpenHelpCenter = onOpenHelpCenter,
                     )
 
                     Box(

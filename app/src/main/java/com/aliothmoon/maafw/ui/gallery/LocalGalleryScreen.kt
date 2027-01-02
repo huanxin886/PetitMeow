@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.gallery
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -177,6 +178,7 @@ fun LocalGalleryScreen(
                             contentDescription = stringResource(R.string.gallery_action_refresh),
                         )
                     }
+                    PetitHelpButton(workbenchId = "gallery")
                 },
             )
         },

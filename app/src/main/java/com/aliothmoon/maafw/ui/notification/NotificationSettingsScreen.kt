@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -51,6 +53,7 @@ import com.aliothmoon.maafw.ui.components.MaaFieldLabel
 import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
 import com.aliothmoon.maafw.ui.components.MaaSwitch
 import com.aliothmoon.maafw.ui.components.MaaSwitchRow
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import io.github.huanxin886.petitmeow.core.notification.NotificationTemplatePreset
 import org.koin.androidx.compose.koinViewModel
 
@@ -99,6 +102,9 @@ fun NotificationSettingsScreen(
                             contentDescription = stringResource(R.string.common_back),
                         )
                     }
+                },
+                actions = {
+                    PetitHelpButton(workbenchId = "notifications")
                 },
             )
         },
@@ -369,6 +375,8 @@ private fun ExternalTestCard(state: NotificationUiState, onIntent: (Notification
     }
 }
 
+private val REMOTE_BOT_PROVIDER_IDS = setOf("Telegram", "Discord", "KOOK", "QQBot", "WeChatClawBot")
+
 @Composable
 private fun ProviderCard(
     id: String,
@@ -377,13 +385,19 @@ private fun ProviderCard(
 ) {
     val enabled = id in state.enabledProviders
     val autoPushEnabled = id !in state.pausedAutoProviders
+    val isRemoteBot = id in REMOTE_BOT_PROVIDER_IDS
     MaaCard(
         title = stringResource(providerNameRes(id)),
         trailing = {
-            MaaSwitch(
-                checked = enabled,
-                onCheckedChange = { onIntent(NotificationIntent.ToggleProvider(id, it)) },
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isRemoteBot) {
+                    PetitHelpButton(workbenchId = "remote_bots")
+                }
+                MaaSwitch(
+                    checked = enabled,
+                    onCheckedChange = { onIntent(NotificationIntent.ToggleProvider(id, it)) },
+                )
+            }
         },
     ) {
         AnimatedVisibility(visible = enabled) {

@@ -1,0 +1,218 @@
+{
+  "schema_version": 1,
+  "scenes": [
+    {
+      "id": "quick_start",
+      "docSlug": "setup-backends",
+      "actionType": "OPEN_WIZARD",
+      "zh": {
+        "title": "90 秒上手与三后端选型",
+        "summary": "选好 Shizuku、Root 或无障碍启动模式，核对游戏 UI 缩进与 30 FPS，3 步跑通预设。",
+        "steps": [
+          "在「设置 → 运行与权限 → 启动模式」选后端：Android 11+ 首推无线调试连 Shizuku（1280x720 后台虚拟屏）；Android 10 插电脑跑一次 adb；Root 设备直选 Root；免调试可选「无障碍 + 录屏」前台模式。",
+          "进游戏画面设置将「UI 缩进」调为 0、帧率锁 30 FPS，并在手机系统显示设置关闭「智能分辨率」与护眼偏色。",
+          "到「任务」页顶部选预设（后台挂机确保首项勾 PetitStartApp），点开始运行。"
+        ],
+        "tips": [
+          "运行中按物理「音量减键」可立即急停并释放所有触点；B 服或国际服先在全局选项 Game_ClientServer 切换渠道。",
+          "Android 13+ 开无障碍前需在系统应用详情点「允许受限制的设置」；Android 14-16 录屏弹窗必选「整个屏幕」。"
+        ]
+      },
+      "en": {
+        "title": "90-Second Quick Start & 3 Backends",
+        "summary": "Pick Shizuku, Root, or Accessibility, set UI inset to 0 at 30 FPS, and start a preset.",
+        "steps": [
+          "In Settings -> Runtime & Permissions -> Startup mode, choose Shizuku via Wireless Debugging on Android 11+ (1280x720 background virtual display), one-time PC ADB on Android 10, Root, or foreground Accessibility + Screen Capture.",
+          "Set in-game UI Inset to 0 and 30 FPS, and disable OEM Smart Resolution and eye-comfort color filters.",
+          "Open Tasks, pick a preset (check PetitStartApp first for background runs), and tap Start."
+        ],
+        "tips": [
+          "Press physical Volume Down anytime for emergency stop; switch Game_ClientServer at the top of Tasks for Bilibili or Global clients.",
+          "Unlock Allow restricted settings in App Info on Android 13+ for Accessibility, and pick Entire screen in Android 14-16 capture prompts."
+        ]
+      }
+    },
+    {
+      "id": "daily_schedule",
+      "docSlug": "setup-backends",
+      "actionType": "OPEN_BATTERY_OPTIMIZATION",
+      "zh": {
+        "title": "日常挂机、定时排班与省电保活",
+        "summary": "配齐双端后台防杀、定时唤醒解锁与关预览熄屏降温，稳定无人值守。",
+        "steps": [
+          "给星布喵与游戏都开电池「无限制」与自启动，并把游戏移出系统「游戏空间 / 游戏加速」，防清后台或把虚拟屏拽回主屏。",
+          "队列首尾搭配 PetitStartApp 与 PetitStopApp，在「定时」页绑定方案、配好「唤醒解锁」与「应用黑名单」。",
+          "后台挂稳后，在任务页「快捷选项」开启「关闭实时预览」与「运行时自动熄屏」降温。"
+        ],
+        "tips": [
+          "若日志提示虚拟屏落入主屏组兼容档，别按物理电源键锁屏，改用应用内纯黑 OLED 屏保。",
+          "Android 15 或模拟器若虚拟屏漂回主屏，Root 设备可开启「Root 保权兼容（云手机 / 模拟器 uid=0）」。"
+        ]
+      },
+      "en": {
+        "title": "Daily AFK, Schedules & Keep-Alive",
+        "summary": "Set up dual-app battery whitelisting, scheduled wake-unlock, and preview-off cooling.",
+        "steps": [
+          "Grant Unrestricted battery and Auto-start to PetitMeow and the game, and remove the game from OEM Game Space/Booster.",
+          "Pair PetitStartApp and PetitStopApp in your profile, then configure Schedules with Wake & Unlock and App Blacklist.",
+          "Turn on Disable live preview and Turn the screen off while running under Options once background runs stabilize."
+        ],
+        "tips": [
+          "If logs show compatibility display group 0, use the in-app pure black OLED screensaver instead of pressing the power button.",
+          "Enable Root Preserve-UID Compat (uid=0) on rooted Android 15 phones or emulators if the virtual display drifts to the main screen."
+        ]
+      }
+    },
+    {
+      "id": "fishing_gather",
+      "docSlug": "manual",
+      "actionType": "JUMP_TASK_OPTIONS",
+      "zh": {
+        "title": "钓鱼、赶海与砍树参数调优",
+        "summary": "调顺抛竿策略、大鱼超时、足迹集中领取、赶海 3+1 寻路与林区白线三材质铺法。",
+        "steps": [
+          "钓鱼：常规水域留默认「4.0 全时段自适应」（双排六池开 SixPond_TurboCastV4），刷高张力大金鱼把拉鱼超时调到 75-100 秒，已在岸边可关「启用地图寻路到开始点」。",
+          "防打断：全局 Global_FootprintsUnifiedPolicy 保持 05:50 每日定点集中领取（勿选即时触发），避免频繁弹菜单重调俯视角。",
+          "赶海与砍树：赶海首推「P/PD + 缓存地图混用」（hybrid_pd_map）；砍树按「耕种土路 + 绿茵场白线 + 原始沙土砍树点」铺设即可免建图巡砍，砍完可接「林区白线独立拾取掉落物」。"
+        ],
+        "tips": [
+          "碰钩音频按游戏包名隔离声音，边挂机边外放听歌看视频零串音。",
+          "开零饥饿吃食前先在快捷食物栏装菜，或开启空槽自动开便携餐食包补食。"
+        ]
+      },
+      "en": {
+        "title": "Fishing, Beachcombing & Woodcutting",
+        "summary": "Tune cast strategies, big-fish timeouts, batched Footprints, 3+1 beachcombing, and orchard roads.",
+        "steps": [
+          "Fishing: keep 4.0 All-Day Adaptive (or SixPond_TurboCastV4 for 6-pond decks), raise ReelTimeoutS to 75-100s for heavy gold fish, and disable MapNavToStart when already waterside.",
+          "No interruptions: keep Global_FootprintsUnifiedPolicy on 05:50 daily scheduled claims instead of realtime triggers.",
+          "Gathering: use P/PD + Cached Map Hybrid (hybrid_pd_map) for beachcombing; pave Tilled Dirt Road + Pitch White Line + Raw Sand chop spots for map-free woodcutting."
+        ],
+        "tips": [
+          "Knock-audio detection filters by game UID so playing music or videos never causes false reels.",
+          "Stock quick-slot food before enabling AutoEat, or turn on empty-slot meal-pouch refill."
+        ]
+      }
+    },
+    {
+      "id": "map_blueprint",
+      "docSlug": "calibration-guide",
+      "actionType": "OPEN_CALIBRATION",
+      "zh": {
+        "title": "岛屿地图、星球蓝图与 51 槽位校准",
+        "summary": "建图圈选砍树黑白名单、干跑预演蓝图材质替换，以及前台异形屏四角校准。",
+        "steps": [
+          "岛屿地图：首次跑「初始化岛屿地图」建缓存并在编辑器框选黑白名单，日常刷果跑「增量更新岛屿地图」，后台虚拟屏可叠悬浮小地图。",
+          "星球蓝图：在蓝图管理器导入方案替换路砖与白线印花，跑「星球蓝图自动建设」先用默认 dry_run 只读预演核对差分。",
+          "实机校准：1280x720 后台虚拟屏免校准；仅前台异形屏点偏时打开校准画布抓拍主世界，跑一次「四角自动校准」。"
+        ],
+        "tips": [
+          "校准、地图圈选与蓝图包均存于 overrides/，热更、升级与重新解压资源时永久保留，也可随配置备份一键导出 .zip。"
+        ]
+      },
+      "en": {
+        "title": "Island Map, Blueprints & Calibration",
+        "summary": "Mark tree zones on cached maps, dry-run planet blueprints, and calibrate notched screens.",
+        "steps": [
+          "Island map: run Initialize Island Map once, draw include/exclude zones in the editor, and use Incremental Update daily.",
+          "Blueprints: import packs, swap road/white-line materials, and verify diffs with dry_run in Planet Blueprint Auto-Build.",
+          "Calibration: 1280x720 virtual displays need none; on notched foreground screens, capture a clean HUD and run 4-corner auto-calibration."
+        ],
+        "tips": [
+          "All overrides/ calibrations, map zones, and blueprints persist across updates and hotfixes and bundle into full config .zip backups."
+        ]
+      }
+    },
+    {
+      "id": "plaza_living",
+      "docSlug": "manual",
+      "actionType": "NONE",
+      "zh": {
+        "title": "多服广场与全套生活图鉴工作台",
+        "summary": "支持拼音首字母检索的多服广场、菜谱护栏、杂交摆花、果王配肥、图桌队列与收获账本。",
+        "steps": [
+          "多服广场与烹饪：聚合站查五频道行情、加购物清单并一键星码拜访（扫店与 OCR 仅存本地草稿）；菜谱工作台开螃蟹护栏与逐星留鱼下发烹饪计划，格连卖鱼卖菜硬锁不点出售按钮。",
+          "种花、作物与制造：种花工作台求解排阵直发自动摆花并查 10 色染发；种植配肥中心模拟九宫格果王诱变、算 200 份菜市卖法与配肥计时；生活工作台扫 6 页签背包后下发图桌队列。",
+          "星海、生物、友邻与账本：生物图鉴点「当前可抓」联查友邻喜好，星海工作台追踪 32 张创想卡与星锚推荐，06:00 每日清单联动收获统计与鱼汤收益对比。"
+        ],
+        "tips": [
+          "全部工作台搜索框支持中文全拼与拼音首字母，图鉴进度、库存与统计支持按账号哈希独立分账。",
+          "所有烹饪与菜谱探索任务均可开零触控预览，且底层永久硬禁消耗炫彩食材。"
+        ]
+      },
+      "en": {
+        "title": "Aggregator Plaza & Living Workbenches",
+        "summary": "Local calculators and handbooks for market feeds, cooking guards, flowers, crops, crafting, and stats.",
+        "steps": [
+          "Plaza & cooking: browse CN/Gameta feeds and visit by Star Code (scans stay as local drafts); set crab and 1-3 star fish reserves in Recipe Workbench, while Glenn preselectors never tap Sell.",
+          "Flowers, crops & crafting: solve and place hybrid plots or check 10 hair dyes; simulate 3x3 Radiant Kings, 200-cap crop sales, and compost timers; scan 6 bag tabs to run batch crafting queues.",
+          "Starsea, creatures, neighbors & stats: filter live spawns via Catchable Now, plan 32 Idea Cards in Starsea, match neighbor gifts, and track 06:00 resets and fish-vs-soup profits."
+        ],
+        "tips": [
+          "Search bars support English, Chinese, and Pinyin initials, with per-account isolation across progress and ledgers.",
+          "Cooking and exploration tasks support zero-touch previews and permanently block Radiant ingredients."
+        ]
+      }
+    },
+    {
+      "id": "remote_mcp",
+      "docSlug": "qqbot-guide",
+      "actionType": "NONE",
+      "zh": {
+        "title": "远程机器人、通知、本地 MCP 与 AI 助手",
+        "summary": "配置 5 大双向控机 Bot、14 类战报推送、纯本地 MCP 控制桥与硬件加密 BYOK AI。",
+        "steps": [
+          "远程控机与推送：在「通知设置」配置 QQBot v2、微信 ClawBot、Telegram、Discord 或 KOOK 双向监听并锁白名单，或按需启用 Bark、Server 酱、SMTP、Webhook 等 14 类推送渠道。",
+          "本地 MCP 服务：默认关闭；开启后默认仅绑 127.0.0.1 只读档（68 工具分三档权限），电脑端用 adb forward 配 petitmeow_mcp_proxy.py 接入。",
+          "BYOK AI 助手：在「性能、预览与推理 → AI 助手 (BYOK)」填入自有 OpenAI 兼容密钥，在工作台查攻略、诊日志、提码或草拟蓝图。"
+        ],
+        "tips": [
+          "Bot 凭据、MCP 令牌与 AI 密钥均经本机硬件加密并排除出云备份与导出 .zip；自动更新与双遥测开关默认全关。"
+        ]
+      },
+      "en": {
+        "title": "Remote Bots, Notifications, MCP & AI",
+        "summary": "Set up 5 two-way bots, 14 push channels, the loopback MCP bridge, and BYOK AI.",
+        "steps": [
+          "Bots & push: configure QQBot v2, WeChatClawBot, Telegram, Discord, or KOOK listeners with sender allowlists in Notification settings, plus 14 push channels.",
+          "Local MCP: off by default; binds 127.0.0.1 READ_ONLY (68 tools across 3 tiers) for desktop clients over adb forward + petitmeow_mcp_proxy.py.",
+          "BYOK AI: enter your own OpenAI-compatible key under Performance, Preview & AI for Q&A, log diagnosis, code extraction, and blueprint drafts."
+        ],
+        "tips": [
+          "All tokens and API keys are hardware-encrypted and excluded from backups; startup update checks and telemetry default to off."
+        ]
+      }
+    },
+    {
+      "id": "troubleshooting",
+      "docSlug": "troubleshooting",
+      "actionType": "EXPORT_DIAG_BUNDLE",
+      "zh": {
+        "title": "常见症状与 87 项错误码速查",
+        "summary": "排查点不动画面、找不准按钮、无障碍受限、录屏黑屏与模型识别抖动。",
+        "steps": [
+          "画面能动点不动：进开发者选项，小米/红米/vivo 打开「USB 调试（安全设置）」，OPPO/一加/真我勾选「禁止权限监控」。",
+          "按钮点偏或失配：关系统「智能分辨率」与护眼偏色，游戏 UI 缩进调 0，后台分辨率保持 1280x720；缺资源可点「重新解压资源」。",
+          "无障碍受限或黑屏：Android 13+ 先到应用详情允许受限制的设置；Android 14-16 录屏弹窗必选「整个屏幕」。",
+          "识别框抖动：跑「检查本机配置」与「ONNX 模型推理测速」，模拟器或老芯片把「推理」切回 CPU（稳定兼容）。"
+        ],
+        "tips": [
+          "报错后点开「运行诊断与排查」抽屉或在设置搜索框直接搜错误码即可一键定位；求助时用「导出日志」生成脱敏压缩包。"
+        ]
+      },
+      "en": {
+        "title": "Common Symptoms & 87 Error Codes",
+        "summary": "Resolve blocked touches, missed templates, restricted Accessibility, black capture, and ONNX jitter.",
+        "steps": [
+          "Preview moves without touch response: enable USB debugging (Security settings) on Xiaomi/vivo or Disable permission monitoring on OPPO/OnePlus/realme.",
+          "Missed buttons: turn off Smart Resolution and color filters, set UI Inset to 0 at 1280x720, or run Extract resources again.",
+          "Accessibility blocked or black screen: allow restricted settings in App Info on Android 13+, and pick Entire screen on Android 14-16.",
+          "Detection jitter: run Check Device Config and ONNX Model Benchmark, then switch Inference to CPU (Stable Compat) on emulators or older SoCs."
+        ],
+        "tips": [
+          "Open Run Diagnostics or search any error code in Settings for one-tap fixes; attach a scrubbed archive via Export logs when reporting bugs."
+        ]
+      }
+    }
+  ]
+}

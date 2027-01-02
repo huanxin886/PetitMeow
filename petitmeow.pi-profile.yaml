@@ -12,6 +12,7 @@ include:
   - manifest.json
   - LICENSE
   - THIRD_PARTY_NOTICES.md
+  - locales/**
   - resource/**
   - resource_1080p/**
 

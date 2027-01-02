@@ -58,6 +58,7 @@ import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaSwitch
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import com.aliothmoon.maafw.ui.components.maaClickable
 
 /**
@@ -119,6 +120,7 @@ fun ScheduleScreen(
                         contentDescription = stringResource(R.string.schedule_add),
                     )
                 }
+                PetitHelpButton(workbenchId = "schedule")
             },
             windowInsets = WindowInsets(0, 0, 0, 0),
             colors = TopAppBarDefaults.topAppBarColors(

@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.ui.settings
 
+import com.aliothmoon.maafw.ui.components.PetitHelpButton
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -134,6 +135,9 @@ fun RedeemCodesScreen(
                             contentDescription = stringResource(R.string.common_back),
                         )
                     }
+                },
+                actions = {
+                    PetitHelpButton(workbenchId = "redeem_codes")
                 },
             )
         },
