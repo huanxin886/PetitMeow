@@ -14,7 +14,7 @@ enum class GiftSource(val handyWeight: Double) {
     SHOP(0.0),
 }
 
-/** 友邻对单件物品的综合态度（同时命中喜爱与反感时为 [MIXED]，游戏中按反感退回）。 */
+/** 友邻对单件物品的综合态度（点名最喜爱优先于反感分类标签；一般喜欢与反感同时命中时为 [MIXED]，游戏中按反感退回）。 */
 enum class GiftOpinion {
     LOVE,
     LIKE,
@@ -258,11 +258,18 @@ object NeighborGiftPlanEngine {
         }
     }
 
+    /**
+     * 仅点名最喜爱（`reaction == LOVE`、非 `#` 分类标签且明确位于 `items`）可压过反感分类标签（PR #1952）。
+     * 绝不从宽泛标签或花色推测外推点名最爱（如缇卡点名最爱「果果乐实验箱」优先于反感标签 `#学术用品`）。
+     */
+    fun namedFavorite(likes: List<GiftLike>, itemName: String): GiftLike? =
+        likes.firstOrNull { it.reaction == GiftReaction.LOVE && !it.key.startsWith("#") && itemName in it.items }
+
     /** 仅当喜爱/最喜爱且不触碰反感时值得作为常规礼物赠送。 */
     fun worthGiving(opinion: GiftOpinion): Boolean =
         opinion == GiftOpinion.LOVE || opinion == GiftOpinion.LIKE
 
-    /** 计算友邻对所有涉及物品的综合态度映射。 */
+    /** 计算友邻对所有涉及物品的综合态度映射（点名最喜爱优先于反感分类标签，PR #1952）。 */
     fun opinionsOf(receiver: GiftReceiver): Map<String, GiftOpinion> {
         val reactions = LinkedHashMap<String, MutableSet<GiftReaction>>()
         for (like in receiver.likes) {
@@ -280,7 +287,12 @@ object NeighborGiftPlanEngine {
         }
         val result = LinkedHashMap<String, GiftOpinion>(reactions.size)
         for ((item, set) in reactions) {
-            result[item] = opinionOf(set)
+            val opinion = opinionOf(set)
+            result[item] = if (opinion == GiftOpinion.MIXED && namedFavorite(receiver.likes, item) != null) {
+                GiftOpinion.LOVE
+            } else {
+                opinion
+            }
         }
         return result
     }
@@ -455,7 +467,11 @@ object NeighborGiftPlanEngine {
             for (outfitName in like.items) {
                 val possible = possibleLikes(receiver.likes, outfitName)
                 if (possible.none { it === like }) continue
-                if (receiver.dislikes.any { outfitName in it.items }) continue
+                if (namedFavorite(receiver.likes, outfitName) == null &&
+                    receiver.dislikes.any { outfitName in it.items }
+                ) {
+                    continue
+                }
                 val seen = observedOverlap(receiver.id, outfitName, possible)
                 if (seen?.other === like) continue
 
@@ -488,7 +504,7 @@ object NeighborGiftPlanEngine {
         return results
     }
 
-    /** 列出未解锁「不喜欢」的背包试探候选：优先未同时命中喜爱的物品，其次低价物品。 */
+    /** 列出未解锁「不喜欢」的背包试探候选：排除点名最喜爱（会被直接收下），优先未同时命中喜爱的低价物品。 */
     fun dislikeTests(receiver: GiftReceiver, supply: GiftSupply): List<DislikeTest> {
         val liked = HashSet<String>()
         for (like in receiver.likes) {
@@ -499,7 +515,7 @@ object NeighborGiftPlanEngine {
         for (dislike in receiver.dislikes) {
             if (dislike.found) continue
             val bestItem = dislike.items
-                .filter { it in supply.bag }
+                .filter { it in supply.bag && namedFavorite(receiver.likes, it) == null }
                 .minWithOrNull(
                     compareBy<String> { it in liked }
                         .thenBy { supply.bag[it]?.value ?: UNKNOWN_COST }

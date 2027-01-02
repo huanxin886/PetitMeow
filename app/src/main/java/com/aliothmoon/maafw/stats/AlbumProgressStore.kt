@@ -85,6 +85,7 @@ data class AlbumSyncProposal(
     val accountCertain: Boolean = false,
     val addedRadiant: Set<String> = emptySet(),
     val pendingReviewCrops: List<AlbumReviewCropRecord> = emptyList(),
+    val unmarkBeforeMs: Long? = null,
 ) {
     val hasStale: Boolean get() = stale.isNotEmpty()
     val hasUncovered: Boolean get() = uncovered.isNotEmpty()
@@ -114,6 +115,7 @@ private data class AlbumProgressEnvelope(
     val lastSyncAtMs: Long = 0L,
     val lastSyncSource: String = "manual",
     val collectedIds: List<String> = emptyList(),
+    val collectedAtMs: Map<String, Long> = emptyMap(),
     val radiantSpeciesIds: Set<String> = emptySet(),
     val radiantGlowEnabled: Boolean = true,
     val checkpoint: AlbumSyncCheckpoint? = null,
@@ -144,6 +146,9 @@ class AlbumProgressStore(
 
     private val progressFile = File(storageDir, PROGRESS_FILE_NAME)
     private val collectedSet = LinkedHashSet<String>()
+    private val collectedAtMsMap = LinkedHashMap<String, Long>()
+    private val markOrderById = LinkedHashMap<String, Long>()
+    private var nextMarkOrder: Long = 0L
     private val radiantSet = LinkedHashSet<String>()
     private var radiantGlowEnabled: Boolean = true
     private val keptMarksSet = LinkedHashSet<String>()
@@ -153,6 +158,9 @@ class AlbumProgressStore(
     private var lastSyncSummary: AlbumLastSyncSummary? = null
     private var checkpoint: AlbumSyncCheckpoint? = null
     private var activeScanPreMarks: Set<String>? = null
+    private var activeScanStartedAtMs: Long? = null
+    private var activeScanMarkOrder: Long? = null
+    private var pendingProposalScanMarkOrder: Long? = null
     private var lastSyncAtMs: Long = 0L
     private var lastSyncSource: String = "manual"
     private var updatedAtMs: Long = 0L
@@ -189,6 +197,8 @@ class AlbumProgressStore(
     fun reload() {
         synchronized(lock) {
             collectedSet.clear()
+            collectedAtMsMap.clear()
+            markOrderById.clear()
             radiantSet.clear()
             radiantGlowEnabled = true
             keptMarksSet.clear()
@@ -197,6 +207,9 @@ class AlbumProgressStore(
             recentReviewCropsList.clear()
             lastSyncSummary = null
             activeScanPreMarks = null
+            activeScanStartedAtMs = null
+            activeScanMarkOrder = null
+            pendingProposalScanMarkOrder = null
             _pendingProposal.value = null
             val parsed = guard.load(nowMs = clock())
             if (parsed != null) {
@@ -210,6 +223,11 @@ class AlbumProgressStore(
                     if (catalog.byId.containsKey(id)) {
                         radiantSet.add(id)
                         collectedSet.add(id)
+                    }
+                }
+                for ((id, ts) in parsed.collectedAtMs) {
+                    if (id in collectedSet && ts > 0L) {
+                        collectedAtMsMap[id] = ts
                     }
                 }
                 radiantGlowEnabled = parsed.radiantGlowEnabled
@@ -251,18 +269,61 @@ class AlbumProgressStore(
         }
     }
 
-    /** 记录扫描开始前的本地已标记快照，确保扫描中途/之后新勾选项绝不会被提议为过期。 */
-    fun capturePreScanSnapshot(): Set<String> = synchronized(lock) {
+    /**
+     * 记录扫描开始前的本地已标记快照及可选扫描起点时间戳 [scanStartedAtMs]（PR #1917 `unmark_before` 护栏），
+     * 确保扫描中途或之后手动新标记/重新标记的条目绝不会被迟到的异步扫描结果误撤。
+     */
+    fun capturePreScanSnapshot(scanStartedAtMs: Long? = null): Set<String> = synchronized(lock) {
         val snap = collectedSet.toSet()
         activeScanPreMarks = snap
+        activeScanStartedAtMs = scanStartedAtMs?.takeIf { it > 0L }
+        activeScanMarkOrder = nextMarkOrder
         snap
     }
 
-    /** 清空活动扫描的预扫描快照，避免中止或异常退出的旧运行将陈旧快照泄漏给后续同步。 */
+    /** 清空活动扫描的预扫描快照与起点时间戳，避免中止或异常退出的旧运行泄漏给后续同步。 */
     fun clearPreScanSnapshot() {
         synchronized(lock) {
             activeScanPreMarks = null
+            activeScanStartedAtMs = null
+            activeScanMarkOrder = null
         }
+    }
+
+    /** 查询某物种首次/最近一次重新标记为已收集的毫秒时间戳（旧存档缺时间戳时返回 `null`）。 */
+    fun getCollectedAtMs(speciesId: String): Long? = synchronized(lock) {
+        if (speciesId in collectedSet) collectedAtMsMap[speciesId] else null
+    }
+
+    private fun recordCollectedLocked(speciesId: String, nowMs: Long): Boolean {
+        if (!collectedSet.add(speciesId)) return false
+        // 对齐上游 marks.rs：仅新增或取消后重标时记录时间戳，对已标记条目重复标记不覆盖原时间
+        collectedAtMsMap[speciesId] = nowMs
+        markOrderById[speciesId] = ++nextMarkOrder
+        return true
+    }
+
+    private fun removeCollectedLocked(speciesId: String): Boolean {
+        if (!collectedSet.remove(speciesId)) return false
+        collectedAtMsMap.remove(speciesId)
+        markOrderById.remove(speciesId)
+        return true
+    }
+
+    private fun isMarkedBeforeGuardLocked(
+        speciesId: String,
+        unmarkBeforeMs: Long?,
+        scanMarkOrder: Long?,
+    ): Boolean {
+        if (unmarkBeforeMs != null && speciesId in collectedSet) {
+            val markedAt = collectedAtMsMap[speciesId] ?: 0L
+            if (markedAt >= unmarkBeforeMs) return false
+        }
+        if (scanMarkOrder != null && speciesId in collectedSet) {
+            val order = markOrderById[speciesId] ?: 0L
+            if (order > scanMarkOrder) return false
+        }
+        return true
     }
 
     /**
@@ -272,17 +333,18 @@ class AlbumProgressStore(
      */
     fun toggleCollected(speciesId: String): Boolean = synchronized(lock) {
         if (!catalog.byId.containsKey(speciesId)) return false
+        val now = clock()
         val nowCollected = if (collectedSet.contains(speciesId)) {
             if (speciesId in radiantSet) {
                 return true
             }
-            collectedSet.remove(speciesId)
+            removeCollectedLocked(speciesId)
             false
         } else {
-            collectedSet.add(speciesId)
+            recordCollectedLocked(speciesId, now)
             true
         }
-        updatedAtMs = clock()
+        updatedAtMs = now
         persistLocked()
         publishLocked()
         nowCollected
@@ -294,15 +356,16 @@ class AlbumProgressStore(
      * 需强制解除焕彩保护时请使用 [requestUncollect]。
      */
     fun setCollectedBatch(speciesIds: Collection<String>, collected: Boolean): Int = synchronized(lock) {
+        val now = clock()
         var changed = 0
         for (id in speciesIds) {
             if (!catalog.byId.containsKey(id)) continue
             if (!collected && id in radiantSet) continue
-            val modified = if (collected) collectedSet.add(id) else collectedSet.remove(id)
+            val modified = if (collected) recordCollectedLocked(id, now) else removeCollectedLocked(id)
             if (modified) changed += 1
         }
         if (changed > 0) {
-            updatedAtMs = clock()
+            updatedAtMs = now
             persistLocked()
             publishLocked()
         }
@@ -322,15 +385,16 @@ class AlbumProgressStore(
      */
     fun setRadiant(speciesId: String, radiant: Boolean): Boolean = synchronized(lock) {
         if (!catalog.byId.containsKey(speciesId)) return false
+        val now = clock()
         val modified = if (radiant) {
             val radAdded = radiantSet.add(speciesId)
-            val colAdded = collectedSet.add(speciesId)
+            val colAdded = recordCollectedLocked(speciesId, now)
             radAdded || colAdded
         } else {
             radiantSet.remove(speciesId)
         }
         if (modified) {
-            updatedAtMs = clock()
+            updatedAtMs = now
             persistLocked()
             publishLocked()
         }
@@ -374,7 +438,7 @@ class AlbumProgressStore(
         var removed = 0
         for (id in validIds) {
             val radRemoved = radiantSet.remove(id)
-            val colRemoved = collectedSet.remove(id)
+            val colRemoved = removeCollectedLocked(id)
             if (radRemoved || colRemoved) {
                 removed += 1
             }
@@ -450,7 +514,8 @@ class AlbumProgressStore(
             )
         }
 
-        val addedCollected = collectedSet.add(species.id)
+        val now = clock()
+        val addedCollected = recordCollectedLocked(species.id, now)
         val addedRadiant = if (crop.hasMaxBadge && confirmRadiant) {
             radiantSet.add(species.id)
         } else {
@@ -468,7 +533,7 @@ class AlbumProgressStore(
             deltaAddedCollected = if (addedCollected) 1 else 0,
             deltaAddedRadiant = if (addedRadiant) 1 else 0,
         )
-        updatedAtMs = clock()
+        updatedAtMs = now
         persistLocked()
         publishLocked()
         AlbumCropCorrectionResult.Applied(
@@ -538,11 +603,11 @@ class AlbumProgressStore(
                 unmatched.add(trimmed)
             }
         }
+        val now = clock()
         var added = 0
         for (id in matchedIds) {
-            if (collectedSet.add(id)) added += 1
+            if (recordCollectedLocked(id, now)) added += 1
         }
-        val now = clock()
         lastSyncAtMs = now
         lastSyncSource = source
         updatedAtMs = now
@@ -573,6 +638,7 @@ class AlbumProgressStore(
         currentMarkedIds: Set<String>? = null,
         keptMarksOverride: Set<String>? = null,
         requiredTabsByCategory: Map<String, List<String>> = DEFAULT_MULTI_TAB_SCOPES,
+        unmarkBeforeMs: Long? = null,
     ): AlbumSyncProposal = synchronized(lock) {
         evaluateSafeSyncLocked(
             reports = reports,
@@ -581,6 +647,7 @@ class AlbumProgressStore(
             currentMarkedIds = currentMarkedIds,
             keptMarksOverride = keptMarksOverride,
             requiredTabsByCategory = requiredTabsByCategory,
+            unmarkBeforeMs = unmarkBeforeMs,
         )
     }
 
@@ -597,6 +664,7 @@ class AlbumProgressStore(
         skippedTabs: List<String> = emptyList(),
         extraRadiantNames: Collection<String> = emptyList(),
         extraReviewCrops: List<AlbumReviewCropRecord> = emptyList(),
+        unmarkBeforeMs: Long? = null,
     ): AlbumSyncProposal = synchronized(lock) {
         val allIncomingCrops = sanitizeReviewCrops(
             reports.flatMap { it.reviewCrops } + extraReviewCrops,
@@ -641,6 +709,7 @@ class AlbumProgressStore(
             }
         }
 
+        val proposalScanMarkOrder = if (unmarkBeforeMs != null) null else activeScanMarkOrder
         val rawProposal = evaluateSafeSyncLocked(
             reports = adjustedReports,
             accountCertain = accountCertain,
@@ -648,6 +717,7 @@ class AlbumProgressStore(
             currentMarkedIds = null,
             keptMarksOverride = null,
             requiredTabsByCategory = requiredTabsByCategory,
+            unmarkBeforeMs = unmarkBeforeMs,
         )
 
         val resolvedRadiantIds = LinkedHashSet<String>()
@@ -670,14 +740,15 @@ class AlbumProgressStore(
             catalog.findByNameOrAlias(raw.trim())?.let { resolvedRadiantIds.add(it.id) }
         }
 
+        val now = clock()
         var addedToStore = 0
         for (id in rawProposal.added) {
-            if (catalog.byId.containsKey(id) && collectedSet.add(id)) {
+            if (catalog.byId.containsKey(id) && recordCollectedLocked(id, now)) {
                 addedToStore += 1
             }
         }
         for (id in autoAppliedHistoryIds) {
-            if (catalog.byId.containsKey(id) && collectedSet.add(id)) {
+            if (catalog.byId.containsKey(id) && recordCollectedLocked(id, now)) {
                 addedToStore += 1
             }
         }
@@ -685,7 +756,7 @@ class AlbumProgressStore(
         val newlyAddedRadiant = LinkedHashSet<String>()
         for (id in resolvedRadiantIds) {
             if (!catalog.byId.containsKey(id)) continue
-            if (collectedSet.add(id)) {
+            if (recordCollectedLocked(id, now)) {
                 addedToStore += 1
             }
             if (radiantSet.add(id)) {
@@ -704,7 +775,8 @@ class AlbumProgressStore(
         )
 
         activeScanPreMarks = null
-        val now = clock()
+        activeScanStartedAtMs = null
+        activeScanMarkOrder = null
         val cleanSkipped = skippedTabs.map { canonicalTabKey(it) }.filter { it.isNotEmpty() }.distinct()
         if (addedToStore > 0 || newlyAddedRadiant.isNotEmpty() || reports.isNotEmpty() ||
             cappedCrops.isNotEmpty() || cleanSkipped.isNotEmpty()
@@ -722,7 +794,9 @@ class AlbumProgressStore(
             )
             persistLocked()
         }
-        _pendingProposal.value = proposal.takeIf { it.requiresUserAttention }
+        val activePending = proposal.takeIf { it.requiresUserAttention }
+        _pendingProposal.value = activePending
+        pendingProposalScanMarkOrder = if (activePending != null) proposalScanMarkOrder else null
         publishLocked()
         proposal
     }
@@ -730,26 +804,38 @@ class AlbumProgressStore(
     /**
      * 原子执行用户在过期清理弹窗中的选择：
      * - 从已收集集合移除 [toRemove]（若同时在 [toKeep] 中，以保守原则优先保留）；
+     * - 写锁内二次复核焕彩保护与 [unmarkBeforeMs] 扫描起点时间戳护栏（PR #1917），
+     *   扫描启动后手动新标记或重新标记的条目绝不被迟到的确认弹窗误撤；
      * - 将 [toKeep] 写入持久化 [keptMarks]，后续同步不再反复询问；
      * - 单次原子写盘；若写盘失败则完整回滚内存态并保留待确认提案。
      */
     fun confirmStaleCleanup(
         toRemove: Set<String>,
         toKeep: Set<String>,
+        unmarkBeforeMs: Long? = null,
     ): AlbumStaleCleanupResult = synchronized(lock) {
+        val effectiveUnmarkBefore = unmarkBeforeMs?.takeIf { it > 0L } ?: _pendingProposal.value?.unmarkBeforeMs
+        val effectiveScanMarkOrder = if (unmarkBeforeMs != null) null else pendingProposalScanMarkOrder
         val sanitizedKeep = toKeep.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        // 写入时再次复查焕彩保护：已焕彩生物绝不随过期清理静默取消收集（对齐上游 PR #1917）
-        val sanitizedRemove = toRemove.map { it.trim() }
-            .filter { it.isNotEmpty() && it !in sanitizedKeep && it !in radiantSet }
+        val requestedRemove = toRemove.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        // 写入时再次复查焕彩保护与 unmarkBefore 护栏（对齐上游 PR #1917 marks.rs）
+        val sanitizedRemove = requestedRemove
+            .filter { id ->
+                id !in sanitizedKeep &&
+                    id !in radiantSet &&
+                    isMarkedBeforeGuardLocked(id, effectiveUnmarkBefore, effectiveScanMarkOrder)
+            }
             .toSet()
 
         val prevCollected = LinkedHashSet(collectedSet)
+        val prevCollectedAtMs = LinkedHashMap(collectedAtMsMap)
+        val prevMarkOrder = LinkedHashMap(markOrderById)
         val prevKept = LinkedHashSet(keptMarksSet)
         val prevUpdatedAt = updatedAtMs
 
         var removedCount = 0
         for (id in sanitizedRemove) {
-            if (collectedSet.remove(id)) {
+            if (removeCollectedLocked(id)) {
                 removedCount += 1
             }
         }
@@ -768,6 +854,10 @@ class AlbumProgressStore(
             if (!persisted) {
                 collectedSet.clear()
                 collectedSet.addAll(prevCollected)
+                collectedAtMsMap.clear()
+                collectedAtMsMap.putAll(prevCollectedAtMs)
+                markOrderById.clear()
+                markOrderById.putAll(prevMarkOrder)
                 keptMarksSet.clear()
                 keptMarksSet.addAll(prevKept)
                 updatedAtMs = prevUpdatedAt
@@ -776,11 +866,15 @@ class AlbumProgressStore(
         if (persisted) {
             val current = _pendingProposal.value
             if (current != null) {
-                val handled = sanitizedRemove + sanitizedKeep
+                val handled = requestedRemove + sanitizedKeep
                 val remainingStale = current.stale - handled
                 val remainingItems = current.staleItems.filterNot { it.id in handled }
                 val updated = current.copy(stale = remainingStale, staleItems = remainingItems)
-                _pendingProposal.value = updated.takeIf { it.requiresUserAttention }
+                val nextPending = updated.takeIf { it.requiresUserAttention }
+                _pendingProposal.value = nextPending
+                if (nextPending == null) {
+                    pendingProposalScanMarkOrder = null
+                }
             }
         }
         publishLocked()
@@ -804,19 +898,20 @@ class AlbumProgressStore(
     fun dismissPendingProposal() {
         synchronized(lock) {
             _pendingProposal.value = null
+            pendingProposalScanMarkOrder = null
         }
     }
 
     fun updateCheckpoint(category: String, pageIndex: Int, newlyCollectedIds: Collection<String> = emptyList()) {
         synchronized(lock) {
+            val now = clock()
             val merged = LinkedHashSet<String>(checkpoint?.collectedInRun.orEmpty())
             for (id in newlyCollectedIds) {
                 if (catalog.byId.containsKey(id)) {
                     merged.add(id)
-                    collectedSet.add(id)
+                    recordCollectedLocked(id, now)
                 }
             }
-            val now = clock()
             checkpoint = AlbumSyncCheckpoint(
                 category = category,
                 pageIndex = pageIndex.coerceAtLeast(0),
@@ -841,6 +936,8 @@ class AlbumProgressStore(
 
     fun clearAll(): Boolean = synchronized(lock) {
         val prevCollected = LinkedHashSet(collectedSet)
+        val prevCollectedAtMs = LinkedHashMap(collectedAtMsMap)
+        val prevMarkOrder = LinkedHashMap(markOrderById)
         val prevRadiant = LinkedHashSet(radiantSet)
         val prevGlow = radiantGlowEnabled
         val prevKept = LinkedHashSet(keptMarksSet)
@@ -850,11 +947,16 @@ class AlbumProgressStore(
         val prevSummary = lastSyncSummary
         val prevCheckpoint = checkpoint
         val prevPreMarks = activeScanPreMarks
+        val prevScanStartedAtMs = activeScanStartedAtMs
+        val prevScanMarkOrder = activeScanMarkOrder
+        val prevProposalMarkOrder = pendingProposalScanMarkOrder
         val prevProposal = _pendingProposal.value
         val prevLastSyncAtMs = lastSyncAtMs
         val prevLastSyncSource = lastSyncSource
         val prevUpdatedAtMs = updatedAtMs
         collectedSet.clear()
+        collectedAtMsMap.clear()
+        markOrderById.clear()
         radiantSet.clear()
         radiantGlowEnabled = true
         keptMarksSet.clear()
@@ -864,6 +966,9 @@ class AlbumProgressStore(
         lastSyncSummary = null
         checkpoint = null
         activeScanPreMarks = null
+        activeScanStartedAtMs = null
+        activeScanMarkOrder = null
+        pendingProposalScanMarkOrder = null
         _pendingProposal.value = null
         lastSyncAtMs = 0L
         lastSyncSource = "manual"
@@ -871,6 +976,8 @@ class AlbumProgressStore(
         val ok = guard.clearAndUnblock(buildPayloadLocked(), nowMs = updatedAtMs)
         if (!ok) {
             collectedSet.addAll(prevCollected)
+            collectedAtMsMap.putAll(prevCollectedAtMs)
+            markOrderById.putAll(prevMarkOrder)
             radiantSet.addAll(prevRadiant)
             radiantGlowEnabled = prevGlow
             keptMarksSet.addAll(prevKept)
@@ -880,6 +987,9 @@ class AlbumProgressStore(
             lastSyncSummary = prevSummary
             checkpoint = prevCheckpoint
             activeScanPreMarks = prevPreMarks
+            activeScanStartedAtMs = prevScanStartedAtMs
+            activeScanMarkOrder = prevScanMarkOrder
+            pendingProposalScanMarkOrder = prevProposalMarkOrder
             _pendingProposal.value = prevProposal
             lastSyncAtMs = prevLastSyncAtMs
             lastSyncSource = prevLastSyncSource
@@ -992,6 +1102,10 @@ class AlbumProgressStore(
                 synchronized(lock) {
                     if (activeScanPreMarks == null) {
                         activeScanPreMarks = collectedSet.toSet()
+                        activeScanMarkOrder = nextMarkOrder
+                    }
+                    if (activeScanStartedAtMs == null) {
+                        activeScanStartedAtMs = extractUnmarkBeforeMs(payload, rawObj)
                     }
                 }
                 val category = payload.extras["category"] ?: "fish"
@@ -1095,9 +1209,15 @@ class AlbumProgressStore(
         currentMarkedIds: Set<String>?,
         keptMarksOverride: Set<String>?,
         requiredTabsByCategory: Map<String, List<String>>,
+        unmarkBeforeMs: Long? = null,
     ): AlbumSyncProposal {
+        val effectiveUnmarkBefore = unmarkBeforeMs?.takeIf { it > 0L } ?: activeScanStartedAtMs
+        val effectiveScanMarkOrder = if (unmarkBeforeMs != null) null else activeScanMarkOrder
         if (reports.isEmpty()) {
-            return AlbumSyncProposal(accountCertain = accountCertain)
+            return AlbumSyncProposal(
+                accountCertain = accountCertain,
+                unmarkBeforeMs = effectiveUnmarkBefore,
+            )
         }
         val effectivePreScan = preScanMarkedIds ?: activeScanPreMarks ?: collectedSet.toSet()
         val effectiveKept = keptMarksOverride ?: keptMarksSet.toSet()
@@ -1176,13 +1296,14 @@ class AlbumProgressStore(
                 // 门禁 2：仅在账号 UID 确权时才提出过期清理
                 if (!accountCertain) continue
 
-                // 门禁 1 + 门禁 5（排除 skin-tone、keptMarks 与已焕彩物种，且仅检视 preScanMarkedIds）
+                // 门禁 1 + 门禁 5（排除 skin-tone、keptMarks、已焕彩物种与扫描起点之后新标记/重标条目）
                 for (id in effectiveKnown) {
                     if (id in effectivePreScan &&
                         isCurrentlyMarked(id) &&
                         id !in effectiveKept &&
                         id !in radiantSet &&
-                        id !in readIds
+                        id !in readIds &&
+                        isMarkedBeforeGuardLocked(id, effectiveUnmarkBefore, effectiveScanMarkOrder)
                     ) {
                         if (staleIds.add(id)) {
                             staleItems.add(
@@ -1222,12 +1343,13 @@ class AlbumProgressStore(
                     if (!accountCertain) continue
 
                     for (id in effectiveKnown) {
-                        // 对齐上游 PR #1917：已焕彩生物受保护，不列入过期取消收集清单
+                        // 对齐上游 PR #1917：已焕彩生物与扫描起点之后标记/重标的条目均受保护，不列入过期清单
                         if (id in effectivePreScan &&
                             isCurrentlyMarked(id) &&
                             id !in effectiveKept &&
                             id !in radiantSet &&
-                            id !in tab.matchedIds
+                            id !in tab.matchedIds &&
+                            isMarkedBeforeGuardLocked(id, effectiveUnmarkBefore, effectiveScanMarkOrder)
                         ) {
                             if (staleIds.add(id)) {
                                 staleItems.add(
@@ -1251,6 +1373,7 @@ class AlbumProgressStore(
             uncovered = uncoveredScopes,
             settled = settledCategories,
             accountCertain = accountCertain,
+            unmarkBeforeMs = effectiveUnmarkBefore,
         )
     }
 
@@ -1384,6 +1507,7 @@ class AlbumProgressStore(
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
             .orEmpty()
         val topReviewCrops = parseReviewCropsJson(rawObj?.get("unmatched_crops") as? JsonArray, fallbackTab = null)
+        val metricUnmarkBeforeMs = extractUnmarkBeforeMs(payload, rawObj)
         val skippedTabs = payload.extras["skipped"]
             ?.split(',', '|')
             ?.map { it.trim() }
@@ -1468,9 +1592,14 @@ class AlbumProgressStore(
                         skippedTabs = skippedTabs,
                         extraRadiantNames = topRadiantNames,
                         extraReviewCrops = topReviewCrops,
+                        unmarkBeforeMs = metricUnmarkBeforeMs,
                     )
                 }
-                synchronized(lock) { activeScanPreMarks = null }
+                synchronized(lock) {
+                    activeScanPreMarks = null
+                    activeScanStartedAtMs = null
+                    activeScanMarkOrder = null
+                }
                 return
             }
         }
@@ -1483,9 +1612,14 @@ class AlbumProgressStore(
                 skippedTabs = skippedTabs,
                 extraRadiantNames = topRadiantNames,
                 extraReviewCrops = topReviewCrops,
+                unmarkBeforeMs = metricUnmarkBeforeMs,
             )
         } else {
-            synchronized(lock) { activeScanPreMarks = null }
+            synchronized(lock) {
+                activeScanPreMarks = null
+                activeScanStartedAtMs = null
+                activeScanMarkOrder = null
+            }
         }
     }
 
@@ -1680,6 +1814,7 @@ class AlbumProgressStore(
         lastSyncAtMs = lastSyncAtMs,
         lastSyncSource = lastSyncSource,
         collectedIds = collectedSet.toList(),
+        collectedAtMs = collectedAtMsMap.toMap(),
         radiantSpeciesIds = radiantSet.toSet(),
         radiantGlowEnabled = radiantGlowEnabled,
         checkpoint = checkpoint,
@@ -1787,6 +1922,24 @@ class AlbumProgressStore(
             if (fromJson != null) return fromJson
             return payload.extras["account_hash"]?.trim()?.takeIf(String::isNotBlank)
                 ?: payload.extras["account_key"]?.trim()?.takeIf(String::isNotBlank)
+        }
+
+        private fun extractUnmarkBeforeMs(
+            payload: ParsedMetricPayload,
+            rawObj: JsonObject?,
+        ): Long? {
+            val keys = listOf("unmark_before_ms", "unmark_before", "scan_started_at_ms")
+            if (rawObj != null) {
+                for (key in keys) {
+                    val raw = (rawObj[key] as? JsonPrimitive)?.contentOrNull?.trim()?.toLongOrNull()
+                    if (raw != null && raw > 0L) return raw
+                }
+            }
+            for (key in keys) {
+                val raw = payload.extras[key]?.trim()?.toLongOrNull()
+                if (raw != null && raw > 0L) return raw
+            }
+            return null
         }
 
         private fun parseBooleanFlag(prim: JsonPrimitive?, fallback: String?): Boolean? {
@@ -2081,9 +2234,9 @@ object AlbumProgressBus {
 
     fun catalog(): HarvestCatalog = synchronized(lock) { catalogRef }
 
-    fun capturePreScanSnapshot(): Set<String> = synchronized(lock) {
+    fun capturePreScanSnapshot(scanStartedAtMs: Long? = null): Set<String> = synchronized(lock) {
         val active = store ?: return emptySet()
-        active.capturePreScanSnapshot()
+        active.capturePreScanSnapshot(scanStartedAtMs)
     }
 
     fun clearPreScanSnapshot() {
@@ -2097,6 +2250,7 @@ object AlbumProgressBus {
         accountCertain: Boolean,
         preScanMarkedIds: Set<String>? = null,
         source: String = "album_sync",
+        unmarkBeforeMs: Long? = null,
     ): AlbumSyncProposal = synchronized(lock) {
         val active = store ?: return AlbumSyncProposal.EMPTY
         val proposal = active.applySafeSync(
@@ -2104,6 +2258,7 @@ object AlbumProgressBus {
             accountCertain = accountCertain,
             preScanMarkedIds = preScanMarkedIds,
             source = source,
+            unmarkBeforeMs = unmarkBeforeMs,
         )
         syncFlowsLocked(active)
         proposal
@@ -2112,9 +2267,14 @@ object AlbumProgressBus {
     fun confirmStaleCleanup(
         toRemove: Set<String>,
         toKeep: Set<String>,
+        unmarkBeforeMs: Long? = null,
     ): AlbumStaleCleanupResult = synchronized(lock) {
         val active = store ?: return AlbumStaleCleanupResult(0, 0, false)
-        val res = active.confirmStaleCleanup(toRemove = toRemove, toKeep = toKeep)
+        val res = active.confirmStaleCleanup(
+            toRemove = toRemove,
+            toKeep = toKeep,
+            unmarkBeforeMs = unmarkBeforeMs,
+        )
         syncFlowsLocked(active)
         res
     }

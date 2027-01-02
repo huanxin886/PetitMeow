@@ -120,6 +120,18 @@ interface AppSettingsGateway {
     val telemetryAttachScreenshots: StateFlow<Boolean>
     suspend fun setTelemetryAttachScreenshots(enabled: Boolean)
 
+    /** 已确认的遥测隐私政策版本号（空串表示未确认；对齐 PR #1926） */
+    val telemetryPolicyVersion: StateFlow<String>
+        get() = DEFAULT_TELEMETRY_POLICY_VERSION_FLOW
+
+    /** 已确认遥测隐私政策的毫秒时间戳（`0L` 表示未确认；对齐 PR #1926） */
+    val telemetryConfirmedAtMs: StateFlow<Long>
+        get() = DEFAULT_TELEMETRY_CONFIRMED_AT_FLOW
+
+    /** 当前是否持有与 [AppSettings.TELEMETRY_POLICY_VERSION] 匹配的有效遥测同意记录 */
+    fun hasValidTelemetryConsent(): Boolean =
+        AppSettings.hasValidTelemetryConsent(telemetryPolicyVersion.value, telemetryConfirmedAtMs.value)
+
     /** 启动时自动检查更新；只控启动自检 */
     val autoCheckUpdate: StateFlow<Boolean>
     suspend fun setAutoCheckUpdate(enabled: Boolean)
@@ -418,5 +430,7 @@ interface AppSettingsGateway {
         private val DEFAULT_DISABLE_LIVE_PREVIEW_FLOW = MutableStateFlow(false)
         private val DEFAULT_FLOATING_LIVE_STATS_CARD_FLOW = MutableStateFlow(false)
         private val DEFAULT_GITHUB_TOKEN_FLOW = MutableStateFlow("")
+        private val DEFAULT_TELEMETRY_POLICY_VERSION_FLOW = MutableStateFlow("")
+        private val DEFAULT_TELEMETRY_CONFIRMED_AT_FLOW = MutableStateFlow(0L)
     }
 }

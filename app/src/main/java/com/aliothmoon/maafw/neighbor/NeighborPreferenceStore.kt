@@ -82,7 +82,7 @@ data class NeighborPreferenceRef(
 )
 
 /**
- * 标记偏好已解锁后的撤销句柄（PR #1884）。
+ * 标记偏好已解锁后的撤销句柄（PR #1884 + #1952）。
  * 撤销时仅当当前活跃账号未切换且该条目仍为 `true` 才回退，避免覆盖用户后续手动编辑。
  */
 data class UndoHandle(
@@ -91,6 +91,22 @@ data class UndoHandle(
     val reaction: GiftReaction,
     val giftKey: String,
     val previousValue: Boolean?,
+    val previousTouchedAtMs: Long? = null,
+)
+
+/** 上次送礼后学到的偏好引用，用于关联撤销与 `#肥料袋 -> #肥料` 迁移（PR #1952）。 */
+@Serializable
+data class LearnedPreferenceRef(
+    val kind: String,
+    val key: String,
+)
+
+/** 友邻当日已赠礼物及随赠解锁偏好的持久化记录（对齐上游 `neighbors.rs::sent`）。 */
+@Serializable
+data class SentGiftRecord(
+    val day: String = "",
+    val gift: String = "",
+    val learned: LearnedPreferenceRef? = null,
 )
 
 /** 生成偏好记录键：点名物品使用物品 ID 字符串，标签使用 `"#$name"`。 */
@@ -176,11 +192,11 @@ fun metByRecord(
 }
 
 /**
- * 计算目标偏好条目 `(reaction, key)` 下所有候选物品的解锁提示（PR #1873/#1884/#1904）。
+ * 计算目标偏好条目 `(reaction, key)` 下所有候选物品的解锁提示（PR #1873/#1884/#1904/#1952）。
  *
  * 判定顺序与游戏内结算一致：
- * 1. 命中「不喜欢」→ 被退回且不消耗当日送礼次数（`Blocked(..., GiftReaction.DISLIKE, consumesDailyAttempt = false)`）；
- * 2. 点名「最喜爱」优先于一般「喜欢」标签（`Blocked(..., GiftReaction.LOVE, consumesDailyAttempt = true)`）；
+ * 1. 点名「最喜爱」优先于反感分类标签及一般「喜欢」标签（`Blocked(..., GiftReaction.LOVE, consumesDailyAttempt = true)`）；
+ * 2. 其余命中「不喜欢」→ 被退回且不消耗当日送礼次数（`Blocked(..., GiftReaction.DISLIKE, consumesDailyAttempt = false)`）；
  * 3. 同时命中多条「喜欢」标签 → 检查同友邻同物品双标签实测归因（`Possible(..., HIT/MISS/null)`）；
  * 4. 仅命中当前条目 → `Clear`（明确匹配）或 `Inferred`（花色推测）。
  */
@@ -189,6 +205,21 @@ fun giftUnlockHints(
     reaction: GiftReaction,
     key: String,
 ): Map<String, GiftUnlockHint> {
+    if (reaction == GiftReaction.DISLIKE) {
+        val dislike = receiver.dislikes.firstOrNull { it.key == key } ?: return emptyMap()
+        val hints = LinkedHashMap<String, GiftUnlockHint>()
+        for (item in dislike.items) {
+            val favorite = NeighborGiftPlanEngine.namedFavorite(receiver.likes, item)
+            if (favorite != null) {
+                hints[item] = GiftUnlockHint.Blocked(
+                    byTagOrItem = favorite.name,
+                    reaction = GiftReaction.LOVE,
+                    consumesDailyAttempt = true,
+                )
+            }
+        }
+        return hints
+    }
     val target = receiver.likes.firstOrNull { it.reaction == reaction && it.key == key }
         ?: return emptyMap()
     val opinions = NeighborGiftPlanEngine.opinionsOf(receiver)
@@ -270,15 +301,18 @@ fun giftUnlockHint(
     return giftUnlockHint(receiver, item)
 }
 
-/** 基于已构建的 [GiftReceiver] 查询单件物品的整体解锁提示。 */
+/** 基于已构建的 [GiftReceiver] 查询单件物品的整体解锁提示（点名最喜爱优先于反感分类标签，PR #1952）。 */
 fun giftUnlockHint(receiver: GiftReceiver, item: String): GiftUnlockHint? {
-    val refused = receiver.dislikes.firstOrNull { item in it.items }
-    if (refused != null) {
-        return GiftUnlockHint.Blocked(
-            byTagOrItem = refused.name,
-            reaction = GiftReaction.DISLIKE,
-            consumesDailyAttempt = false,
-        )
+    val favorite = NeighborGiftPlanEngine.namedFavorite(receiver.likes, item)
+    if (favorite == null) {
+        val refused = receiver.dislikes.firstOrNull { item in it.items }
+        if (refused != null) {
+            return GiftUnlockHint.Blocked(
+                byTagOrItem = refused.name,
+                reaction = GiftReaction.DISLIKE,
+                consumesDailyAttempt = false,
+            )
+        }
     }
     val possible = NeighborGiftPlanEngine.possibleLikes(receiver.likes, item)
     if (possible.isEmpty()) return null
@@ -302,12 +336,15 @@ private data class AccountNeighborPreferenceFile(
     val schemaVersion: Int = NEIGHBOR_PREFERENCE_SCHEMA_VERSION,
     val updatedAtMs: Long = 0L,
     val found: Map<String, Map<String, Map<String, Boolean>>> = emptyMap(),
+    val touched: Map<String, Map<String, Map<String, Long>>> = emptyMap(),
+    val sent: Map<String, SentGiftRecord> = emptyMap(),
 )
 
 /**
- * 按游戏账号隔离的友邻偏好解锁仓库（PR #1681 + #1884）。
+ * 按游戏账号隔离的友邻偏好解锁仓库（PR #1681 + #1884 + #1952）。
  *
- * - 内部结构为 `found[accountId][neighborId][reaction][giftKey]`；
+ * - 内部结构为 `found[accountId][neighborId][reaction][giftKey]`，并同步维护 `touched` 修改时间戳与 `sent` 已赠/已学习记录；
+ * - 加载期自动将云果历史误记的 `#肥料袋` 无缝迁至 `#肥料`，并完整保留 `touched` 与 `sent.learned` 撤销关系；
  * - 支持纯内存模式（`storageDir == null`，用于单测与无盘调用）和按账号原子持久化模式（`GuardedJsonStore`）；
  * - [markPreferenceFound] 返回 [UndoHandle]，[undo] 仅在当前活跃账号匹配且当前条目仍为 `true` 时回滚。
  */
@@ -317,6 +354,8 @@ class NeighborPreferenceStore(
 ) {
     private val lock = Any()
     private val accounts = LinkedHashMap<String, MutableMap<String, MutableMap<GiftReaction, MutableMap<String, Boolean>>>>()
+    private val touchedByAccount = LinkedHashMap<String, MutableMap<String, MutableMap<GiftReaction, MutableMap<String, Long>>>>()
+    private val sentByAccount = LinkedHashMap<String, MutableMap<String, SentGiftRecord>>()
     private val loadedAccounts = HashSet<String>()
     private val guards = LinkedHashMap<String, GuardedJsonStore<AccountNeighborPreferenceFile>>()
 
@@ -406,6 +445,96 @@ class NeighborPreferenceStore(
         }
     }
 
+    /** 读取单条偏好的最近手动/同步编辑时间戳（毫秒）；无记录时返回 `null`。 */
+    fun getTouchedAtMs(
+        accountId: String,
+        neighborId: String,
+        reaction: GiftReaction,
+        giftKey: String,
+    ): Long? {
+        val cleanAccount = normalizeAccountId(accountId)
+        synchronized(lock) {
+            ensureAccountLoadedLocked(cleanAccount)
+            return getTouchedLocked(cleanAccount, neighborId, reaction, giftKey)
+        }
+    }
+
+    /** 读取某账号下某位友邻的最近送礼与随赠学习记录。 */
+    fun getSentGift(accountId: String, neighborId: String): SentGiftRecord? {
+        val cleanAccount = normalizeAccountId(accountId)
+        synchronized(lock) {
+            ensureAccountLoadedLocked(cleanAccount)
+            return sentByAccount[cleanAccount]?.get(neighborId)
+        }
+    }
+
+    /** 记录或清除某位友邻的当日送礼及随赠学习偏好（`record == null` 表示清除）。 */
+    fun setSentGift(
+        accountId: String,
+        neighborId: String,
+        record: SentGiftRecord?,
+    ): Boolean {
+        val cleanAccount = normalizeAccountId(accountId)
+        require(neighborId.isNotBlank()) { "neighborId must not be blank" }
+        synchronized(lock) {
+            ensureAccountLoadedLocked(cleanAccount)
+            if (activeAccount == null) {
+                activeAccount = cleanAccount
+            }
+            val prev = sentByAccount[cleanAccount]?.get(neighborId)
+            if (prev == record) return true
+            applySentGiftLocked(cleanAccount, neighborId, record)
+            if (!persistAccountLocked(cleanAccount)) {
+                applySentGiftLocked(cleanAccount, neighborId, prev)
+                return false
+            }
+            return true
+        }
+    }
+
+    /**
+     * 撤销某位友邻的当日送礼记录；若该送礼关联了 `learned` 偏好且该偏好当前仍为 `true`，
+     * 一并原子回滚该条已学习偏好。
+     */
+    fun undoSentGift(accountId: String, neighborId: String): Boolean {
+        val cleanAccount = normalizeAccountId(accountId)
+        require(neighborId.isNotBlank()) { "neighborId must not be blank" }
+        synchronized(lock) {
+            if (activeAccount != null && activeAccount != cleanAccount) return false
+            ensureAccountLoadedLocked(cleanAccount)
+            val prevSent = sentByAccount[cleanAccount]?.get(neighborId) ?: return false
+            val learned = prevSent.learned
+            val learnedReaction = learned?.let { GiftReaction.fromKey(it.kind) }
+            val learnedKey = learned?.key?.takeIf(String::isNotBlank)
+            val prevFound = if (learnedReaction != null && learnedKey != null) {
+                getPreferenceLocked(cleanAccount, neighborId, learnedReaction, learnedKey)
+            } else {
+                null
+            }
+            val prevTouched = if (learnedReaction != null && learnedKey != null) {
+                getTouchedLocked(cleanAccount, neighborId, learnedReaction, learnedKey)
+            } else {
+                null
+            }
+            val revertLearned = learnedReaction != null && learnedKey != null && prevFound == true
+
+            applySentGiftLocked(cleanAccount, neighborId, null)
+            if (revertLearned) {
+                applyPreferenceLocked(cleanAccount, neighborId, learnedReaction!!, learnedKey!!, null)
+                applyTouchedLocked(cleanAccount, neighborId, learnedReaction, learnedKey, null)
+            }
+            if (!persistAccountLocked(cleanAccount)) {
+                applySentGiftLocked(cleanAccount, neighborId, prevSent)
+                if (revertLearned) {
+                    applyPreferenceLocked(cleanAccount, neighborId, learnedReaction!!, learnedKey!!, prevFound)
+                    applyTouchedLocked(cleanAccount, neighborId, learnedReaction, learnedKey, prevTouched)
+                }
+                return false
+            }
+            return true
+        }
+    }
+
     /**
      * 设置或清除单条偏好状态（`null` 表示恢复为未记录）。
      * 若持久化失败则原子回滚内存状态并返回 `false`。
@@ -427,9 +556,13 @@ class NeighborPreferenceStore(
             }
             val previous = getPreferenceLocked(cleanAccount, neighborId, reaction, giftKey)
             if (previous == value) return true
+            val prevTouched = getTouchedLocked(cleanAccount, neighborId, reaction, giftKey)
+            val now = clock()
             applyPreferenceLocked(cleanAccount, neighborId, reaction, giftKey, value)
+            applyTouchedLocked(cleanAccount, neighborId, reaction, giftKey, if (value == null) null else now)
             if (!persistAccountLocked(cleanAccount)) {
                 applyPreferenceLocked(cleanAccount, neighborId, reaction, giftKey, previous)
+                applyTouchedLocked(cleanAccount, neighborId, reaction, giftKey, prevTouched)
                 return false
             }
             return true
@@ -456,9 +589,13 @@ class NeighborPreferenceStore(
             }
             val previous = getPreferenceLocked(cleanAccount, neighborId, reaction, giftKey)
             if (previous == true) return null
+            val prevTouched = getTouchedLocked(cleanAccount, neighborId, reaction, giftKey)
+            val now = clock()
             applyPreferenceLocked(cleanAccount, neighborId, reaction, giftKey, true)
+            applyTouchedLocked(cleanAccount, neighborId, reaction, giftKey, now)
             if (!persistAccountLocked(cleanAccount)) {
                 applyPreferenceLocked(cleanAccount, neighborId, reaction, giftKey, previous)
+                applyTouchedLocked(cleanAccount, neighborId, reaction, giftKey, prevTouched)
                 return null
             }
             return UndoHandle(
@@ -467,6 +604,7 @@ class NeighborPreferenceStore(
                 reaction = reaction,
                 giftKey = giftKey,
                 previousValue = previous,
+                previousTouchedAtMs = prevTouched,
             )
         }
     }
@@ -487,12 +625,25 @@ class NeighborPreferenceStore(
                 giftKey = handle.giftKey,
             )
             if (current != true) return false
+            val currentTouched = getTouchedLocked(
+                accountId = handle.accountId,
+                neighborId = handle.neighborId,
+                reaction = handle.reaction,
+                giftKey = handle.giftKey,
+            )
             applyPreferenceLocked(
                 accountId = handle.accountId,
                 neighborId = handle.neighborId,
                 reaction = handle.reaction,
                 giftKey = handle.giftKey,
                 value = handle.previousValue,
+            )
+            applyTouchedLocked(
+                accountId = handle.accountId,
+                neighborId = handle.neighborId,
+                reaction = handle.reaction,
+                giftKey = handle.giftKey,
+                timestampMs = if (handle.previousValue == null) null else handle.previousTouchedAtMs,
             )
             if (!persistAccountLocked(handle.accountId)) {
                 applyPreferenceLocked(
@@ -501,6 +652,13 @@ class NeighborPreferenceStore(
                     reaction = handle.reaction,
                     giftKey = handle.giftKey,
                     value = current,
+                )
+                applyTouchedLocked(
+                    accountId = handle.accountId,
+                    neighborId = handle.neighborId,
+                    reaction = handle.reaction,
+                    giftKey = handle.giftKey,
+                    timestampMs = currentTouched,
                 )
                 return false
             }
@@ -514,6 +672,13 @@ class NeighborPreferenceStore(
         reaction: GiftReaction,
         giftKey: String,
     ): Boolean? = accounts[accountId]?.get(neighborId)?.get(reaction)?.get(giftKey)
+
+    private fun getTouchedLocked(
+        accountId: String,
+        neighborId: String,
+        reaction: GiftReaction,
+        giftKey: String,
+    ): Long? = touchedByAccount[accountId]?.get(neighborId)?.get(reaction)?.get(giftKey)
 
     private fun applyPreferenceLocked(
         accountId: String,
@@ -537,6 +702,43 @@ class NeighborPreferenceStore(
         entries[giftKey] = value
     }
 
+    private fun applyTouchedLocked(
+        accountId: String,
+        neighborId: String,
+        reaction: GiftReaction,
+        giftKey: String,
+        timestampMs: Long?,
+    ) {
+        if (timestampMs == null) {
+            val byNeighbor = touchedByAccount[accountId] ?: return
+            val byReaction = byNeighbor[neighborId] ?: return
+            val entries = byReaction[reaction] ?: return
+            entries.remove(giftKey)
+            if (entries.isEmpty()) byReaction.remove(reaction)
+            if (byReaction.isEmpty()) byNeighbor.remove(neighborId)
+            return
+        }
+        val byNeighbor = touchedByAccount.getOrPut(accountId) { LinkedHashMap() }
+        val byReaction = byNeighbor.getOrPut(neighborId) { LinkedHashMap() }
+        val entries = byReaction.getOrPut(reaction) { LinkedHashMap() }
+        entries[giftKey] = timestampMs
+    }
+
+    private fun applySentGiftLocked(
+        accountId: String,
+        neighborId: String,
+        record: SentGiftRecord?,
+    ) {
+        if (record == null) {
+            val byNeighbor = sentByAccount[accountId] ?: return
+            byNeighbor.remove(neighborId)
+            if (byNeighbor.isEmpty()) sentByAccount.remove(accountId)
+            return
+        }
+        val byNeighbor = sentByAccount.getOrPut(accountId) { LinkedHashMap() }
+        byNeighbor[neighborId] = record
+    }
+
     private fun ensureAccountLoadedLocked(accountId: String) {
         if (storageDir == null || !loadedAccounts.add(accountId)) return
         val guard = guardForLocked(accountId)
@@ -555,6 +757,89 @@ class NeighborPreferenceStore(
             }
         }
         accounts[accountId] = byNeighbor
+
+        val touchedNeighbors = LinkedHashMap<String, MutableMap<GiftReaction, MutableMap<String, Long>>>()
+        for ((neighborId, rawReactions) in parsed.touched) {
+            if (neighborId.isBlank()) continue
+            val byReaction = LinkedHashMap<GiftReaction, MutableMap<String, Long>>()
+            for ((reactionKey, rawEntries) in rawReactions) {
+                val reaction = GiftReaction.fromKey(reactionKey) ?: continue
+                if (rawEntries.isEmpty()) continue
+                byReaction[reaction] = LinkedHashMap(rawEntries)
+            }
+            if (byReaction.isNotEmpty()) {
+                touchedNeighbors[neighborId] = byReaction
+            }
+        }
+        if (touchedNeighbors.isNotEmpty()) {
+            touchedByAccount[accountId] = touchedNeighbors
+        }
+
+        val sentNeighbors = LinkedHashMap<String, SentGiftRecord>()
+        for ((neighborId, record) in parsed.sent) {
+            if (neighborId.isBlank()) continue
+            sentNeighbors[neighborId] = record
+        }
+        if (sentNeighbors.isNotEmpty()) {
+            sentByAccount[accountId] = sentNeighbors
+        }
+
+        // PR #1952: 云果历史 `#肥料袋` -> `#肥料` 加载期无缝迁移（同步迁 found / touched / sent.learned）
+        if (migrateLegacyFertilizerLocked(accountId)) {
+            persistAccountLocked(accountId)
+        }
+    }
+
+    /**
+     * 对齐上游 `neighbors.rs::rename_fertilizer`（PR #1952）：
+     * - 仅迁移云果（`yunguo`）`like` 下的 `#肥料袋 -> #肥料`，不改其他友邻条目；
+     * - 若新键 `#肥料` 已独立存在，保留较新的 `#肥料` 标记与 `touched`，并清除旧送礼记录中指向 `#肥料袋` 的 `learned`，
+     *   防止旧送礼撤销误改独立的新标记；
+     * - 若新键尚未存在，将 `found`、`touched` 与 `sent.learned.key` 一并迁至 `#肥料` 以完整保持撤销关系。
+     */
+    private fun migrateLegacyFertilizerLocked(accountId: String): Boolean {
+        val oldKey = NeighborGiftCatalog.LEGACY_FERTILIZER_TAG_KEY
+        val newKey = NeighborGiftCatalog.CANONICAL_FERTILIZER_TAG_KEY
+        val yunguoId = NeighborGiftCatalog.YUNGUO_NEIGHBOR_ID
+
+        val yunguoLikes = accounts[accountId]?.get(yunguoId)?.get(GiftReaction.LIKE)
+        val hasCurrentNew = yunguoLikes?.containsKey(newKey) == true
+        var changed = false
+
+        if (yunguoLikes != null && oldKey in yunguoLikes) {
+            val oldValue = yunguoLikes.remove(oldKey)!!
+            if (!yunguoLikes.containsKey(newKey)) {
+                yunguoLikes[newKey] = oldValue
+            }
+            changed = true
+        }
+
+        val yunguoTouchedLikes = touchedByAccount[accountId]?.get(yunguoId)?.get(GiftReaction.LIKE)
+        if (yunguoTouchedLikes != null && oldKey in yunguoTouchedLikes) {
+            val oldStamp = yunguoTouchedLikes.remove(oldKey)!!
+            if (!yunguoTouchedLikes.containsKey(newKey)) {
+                yunguoTouchedLikes[newKey] = oldStamp
+            }
+            changed = true
+        }
+
+        val yunguoSent = sentByAccount[accountId]?.get(yunguoId)
+        val learned = yunguoSent?.learned
+        if (yunguoSent != null &&
+            learned != null &&
+            GiftReaction.fromKey(learned.kind) == GiftReaction.LIKE &&
+            learned.key == oldKey
+        ) {
+            val updatedSent = if (hasCurrentNew) {
+                yunguoSent.copy(learned = null)
+            } else {
+                yunguoSent.copy(learned = learned.copy(key = newKey))
+            }
+            sentByAccount.getOrPut(accountId) { LinkedHashMap() }[yunguoId] = updatedSent
+            changed = true
+        }
+
+        return changed
     }
 
     private fun persistAccountLocked(accountId: String): Boolean {
@@ -574,10 +859,26 @@ class NeighborPreferenceStore(
                 encodedFound[neighborId] = encodedReactions
             }
         }
+        val touchedByNeighbor = touchedByAccount[accountId].orEmpty()
+        val encodedTouched = LinkedHashMap<String, Map<String, Map<String, Long>>>(touchedByNeighbor.size)
+        for ((neighborId, byReaction) in touchedByNeighbor) {
+            val encodedReactions = LinkedHashMap<String, Map<String, Long>>(byReaction.size)
+            for ((reaction, entries) in byReaction) {
+                if (entries.isNotEmpty()) {
+                    encodedReactions[reaction.key] = LinkedHashMap(entries)
+                }
+            }
+            if (encodedReactions.isNotEmpty()) {
+                encodedTouched[neighborId] = encodedReactions
+            }
+        }
+        val encodedSent = LinkedHashMap<String, SentGiftRecord>(sentByAccount[accountId].orEmpty())
         val payload = AccountNeighborPreferenceFile(
             schemaVersion = NEIGHBOR_PREFERENCE_SCHEMA_VERSION,
             updatedAtMs = clock(),
             found = encodedFound,
+            touched = encodedTouched,
+            sent = encodedSent,
         )
         return guard.save(value = payload, nowMs = payload.updatedAtMs)
     }

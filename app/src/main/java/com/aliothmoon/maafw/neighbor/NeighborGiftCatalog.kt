@@ -377,16 +377,14 @@ class NeighborGiftCatalog(
                 }
             }
         }
-        val listed = LinkedHashMap<String, Set<String>>(wikiTags.size + previews.size)
-        for ((tag, names) in wikiTags) {
-            val combined = LinkedHashSet<String>(names)
-            previews[tag]?.let { combined.addAll(it) }
-            listed[tag] = combined
+        val listed = LinkedHashMap<String, LinkedHashSet<String>>(wikiTags.size + previews.size)
+        for ((rawTag, names) in wikiTags) {
+            val tag = if (rawTag == LEGACY_FERTILIZER_TAG_NAME) CANONICAL_FERTILIZER_TAG_NAME else rawTag
+            listed.getOrPut(tag) { LinkedHashSet() }.addAll(names)
         }
-        for ((tag, previewNames) in previews) {
-            if (tag !in listed) {
-                listed[tag] = LinkedHashSet(previewNames)
-            }
+        for ((rawTag, previewNames) in previews) {
+            val tag = if (rawTag == LEGACY_FERTILIZER_TAG_NAME) CANONICAL_FERTILIZER_TAG_NAME else rawTag
+            listed.getOrPut(tag) { LinkedHashSet() }.addAll(previewNames)
         }
         listedByTag = listed
     }
@@ -430,11 +428,12 @@ class NeighborGiftCatalog(
 
     /**
      * 解析标签对应的可赠清单、同色推测花朵与不可赠/未确认家具分组。
-     * 不依赖家具/服饰图鉴的标签（本地图鉴标签及甲虫/树生水果/肥料袋）无需 `neighborId` 即可返回；
+     * 不依赖家具/服饰图鉴的标签（本地图鉴标签及甲虫/树生水果/肥料）无需 `neighborId` 即可返回；
      * 涉及家具/服饰的标签需同时具备生活图鉴数据与友邻体型信息。
      */
     fun giftTagItems(tag: String, neighborId: String? = null): GiftTagItems? {
-        val key = tag.removePrefix("#")
+        val rawKey = tag.removePrefix("#")
+        val key = if (rawKey == LEGACY_FERTILIZER_TAG_NAME) CANONICAL_FERTILIZER_TAG_NAME else rawKey
         if (key in OTHER_WIKI_TAGS) {
             val items = listedByTag[key]?.toList().orEmpty()
             return if (items.isNotEmpty()) GiftTagItems(source = GiftTagSource.WIKI, items = items) else null
@@ -621,8 +620,17 @@ class NeighborGiftCatalog(
             "银杏叶长椅",
         )
 
+        /** 云果友邻 ID（PR #1952 仅迁移云果历史上误记的 `#肥料袋` 标签）。 */
+        const val YUNGUO_NEIGHBOR_ID: String = "yunguo"
+
+        /** 历史误记标签名与规范游戏标签名/偏好键（PR #1952）。 */
+        const val LEGACY_FERTILIZER_TAG_NAME: String = "肥料袋"
+        const val CANONICAL_FERTILIZER_TAG_NAME: String = "肥料"
+        const val LEGACY_FERTILIZER_TAG_KEY: String = "#肥料袋"
+        const val CANONICAL_FERTILIZER_TAG_KEY: String = "#肥料"
+
         /** 不包含家具与服饰的 BWIKI 玩家整理标签。 */
-        val OTHER_WIKI_TAGS: Set<String> = setOf("甲虫", "树生水果", "肥料袋")
+        val OTHER_WIKI_TAGS: Set<String> = setOf("甲虫", "树生水果", CANONICAL_FERTILIZER_TAG_NAME)
 
         /** 花色到颜色礼物标签的推测映射（仅认与标签同名的纯色花）。 */
         val FLOWER_COLOR_TAGS: Map<String, String> = mapOf(

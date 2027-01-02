@@ -256,6 +256,20 @@ data class AppSettings(
     @PrefKey(default = "false")
     val telemetryAttachScreenshots: String = "false",
 
+    /**
+     * 遥测知情同意所对应的隐私政策版本号（对齐上游 PR #1926 [TELEMETRY_POLICY_VERSION] = `"1.0"`）；
+     * 空串表示尚未确认当前版本隐私政策，严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "")
+    val telemetryPolicyVersion: String = "",
+
+    /**
+     * 遥测隐私政策知情同意的确认毫秒时间戳（默认 `"0"`，须 `> 0` 才视为有效确认）；
+     * 严禁加入 [AppSettingsManager] 的 `PORTABLE_SETTINGS` 导出白名单。
+     */
+    @PrefKey(default = "0")
+    val telemetryConfirmedAtMs: String = "0",
+
     /** 启动时自动检查更新；默认关闭，仅用户手动点击检查更新时联网 */
     @PrefKey(default = "false")
     val autoCheckUpdate: String = "false",
@@ -479,4 +493,30 @@ data class AppSettings(
      */
     @PrefKey(default = "false")
     val floatingLiveStatsCardEnabled: String = "false",
-)
+) {
+    /** 当前设置是否携带对 [TELEMETRY_POLICY_VERSION] 的有效隐私政策遥测同意（PR #1926）。 */
+    fun hasValidTelemetryConsent(): Boolean =
+        hasValidTelemetryConsent(
+            policyVersion = telemetryPolicyVersion,
+            confirmedAtMs = telemetryConfirmedAtMs,
+        )
+
+    /** 经版本化隐私政策同意门控后的有效主遥测开关状态（默认严格关闭）。 */
+    fun isTelemetryEffectivelyEnabled(): Boolean =
+        hasValidTelemetryConsent() && telemetryEnabled.toBoolean()
+
+    companion object {
+        /** 当前生效的遥测隐私政策版本（对齐上游 PR #1926 `TELEMETRY_POLICY_VERSION`）。 */
+        const val TELEMETRY_POLICY_VERSION: String = "1.0"
+
+        /** 校验版本化遥测同意：必须精确匹配当前版本 [TELEMETRY_POLICY_VERSION] 且确认时间戳为正整数毫秒。 */
+        fun hasValidTelemetryConsent(policyVersion: String?, confirmedAtMs: Long): Boolean =
+            policyVersion == TELEMETRY_POLICY_VERSION && confirmedAtMs > 0L
+
+        /** 校验持久化文本形式的遥测隐私政策版本与确认时间戳。 */
+        fun hasValidTelemetryConsent(policyVersion: String?, confirmedAtMs: String?): Boolean {
+            val parsedMs = confirmedAtMs?.trim()?.toLongOrNull() ?: return false
+            return hasValidTelemetryConsent(policyVersion = policyVersion, confirmedAtMs = parsedMs)
+        }
+    }
+}

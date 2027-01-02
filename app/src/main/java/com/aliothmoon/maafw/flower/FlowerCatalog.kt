@@ -201,8 +201,8 @@ object FlowerCatalog {
         RawRecipe(FlowerFamilyId.WINTER_ADONIS, FlowerColorId.WHITE, FlowerColorId.SKY_BLUE, FlowerColorId.FROSTWHITE),
 
         RawRecipe(FlowerFamilyId.PETUNIA, FlowerColorId.WHITE, FlowerColorId.RED, FlowerColorId.MORNING_GLORY),
-        RawRecipe(FlowerFamilyId.PETUNIA, FlowerColorId.PURPLE, FlowerColorId.PURPLE, FlowerColorId.LIGHT_PURPLE),
-        RawRecipe(FlowerFamilyId.PETUNIA, FlowerColorId.MORNING_GLORY, FlowerColorId.LIGHT_PURPLE, FlowerColorId.LIGHT_BLUE),
+        RawRecipe(FlowerFamilyId.PETUNIA, FlowerColorId.WHITE, FlowerColorId.PURPLE, FlowerColorId.LIGHT_PURPLE),
+        RawRecipe(FlowerFamilyId.PETUNIA, FlowerColorId.LIGHT_PURPLE, FlowerColorId.LIGHT_PURPLE, FlowerColorId.LIGHT_BLUE),
     )
 
     val RECIPES: List<FlowerRecipe> = RAW_RECIPES.mapIndexed { idx, r ->

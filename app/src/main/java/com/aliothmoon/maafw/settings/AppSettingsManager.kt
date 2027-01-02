@@ -350,11 +350,21 @@ class AppSettingsManager internal constructor(
         MutableStateFlow(defaults.skipStartAppWhenInWorld.toBoolean())
     override val skipStartAppWhenInWorld: StateFlow<Boolean> = _skipStartAppWhenInWorld.asStateFlow()
 
-    private val _telemetryEnabled = MutableStateFlow(defaults.telemetryEnabled.toBoolean())
+    private val _telemetryEnabled = MutableStateFlow(defaults.isTelemetryEffectivelyEnabled())
     override val telemetryEnabled: StateFlow<Boolean> = _telemetryEnabled.asStateFlow()
 
-    private val _telemetryAttachScreenshots = MutableStateFlow(defaults.telemetryAttachScreenshots.toBoolean())
+    private val _telemetryAttachScreenshots = MutableStateFlow(
+        defaults.isTelemetryEffectivelyEnabled() && defaults.telemetryAttachScreenshots.toBoolean(),
+    )
     override val telemetryAttachScreenshots: StateFlow<Boolean> = _telemetryAttachScreenshots.asStateFlow()
+
+    private val _telemetryPolicyVersion = MutableStateFlow(defaults.telemetryPolicyVersion)
+    override val telemetryPolicyVersion: StateFlow<String> = _telemetryPolicyVersion.asStateFlow()
+
+    private val _telemetryConfirmedAtMs = MutableStateFlow(
+        defaults.telemetryConfirmedAtMs.trim().toLongOrNull()?.takeIf { it > 0L } ?: 0L,
+    )
+    override val telemetryConfirmedAtMs: StateFlow<Long> = _telemetryConfirmedAtMs.asStateFlow()
 
     private val _autoCheckUpdate = MutableStateFlow(defaults.autoCheckUpdate.toBoolean())
     override val autoCheckUpdate: StateFlow<Boolean> = _autoCheckUpdate.asStateFlow()
@@ -714,23 +724,40 @@ class AppSettingsManager internal constructor(
             }
             if (prev == null ||
                 prev.telemetryEnabled != s.telemetryEnabled ||
-                prev.telemetryAttachScreenshots != s.telemetryAttachScreenshots
+                prev.telemetryAttachScreenshots != s.telemetryAttachScreenshots ||
+                prev.telemetryPolicyVersion != s.telemetryPolicyVersion ||
+                prev.telemetryConfirmedAtMs != s.telemetryConfirmedAtMs
             ) {
-                val mainTelemetry = s.telemetryEnabled.toBoolean()
+                val parsedConfirmedAtMs = s.telemetryConfirmedAtMs.trim().toLongOrNull()?.takeIf { it > 0L } ?: 0L
+                _telemetryPolicyVersion.value = s.telemetryPolicyVersion
+                _telemetryConfirmedAtMs.value = parsedConfirmedAtMs
+                val rawMainTelemetry = s.telemetryEnabled.toBoolean()
+                val mainTelemetry = s.isTelemetryEffectivelyEnabled()
                 val rawAttachScreenshots = s.telemetryAttachScreenshots.toBoolean()
                 _telemetryEnabled.value = mainTelemetry
                 _telemetryAttachScreenshots.value = mainTelemetry && rawAttachScreenshots
-                if (allowSelfHeal && !mainTelemetry && rawAttachScreenshots) {
-                    // NET-03: 自愈清理孤立的二级历史同意，避免后续开启主开关时静默复燃
+                if (allowSelfHeal && !mainTelemetry && (rawMainTelemetry || rawAttachScreenshots)) {
+                    // NET-03 + PR #1926: 缺少当前政策版本有效同意或主开关关闭时，自愈清理孤立开关，杜绝静默复燃
                     scope.launch {
                         runCatching {
                             context.dataStore.edit { prefs ->
-                                if (prefs[AppSettingsSchema.telemetryEnabled]?.toBoolean() != true) {
-                                    prefs[AppSettingsSchema.telemetryAttachScreenshots] = false.toString()
+                                val validConsent = AppSettings.hasValidTelemetryConsent(
+                                    policyVersion = prefs[AppSettingsSchema.telemetryPolicyVersion],
+                                    confirmedAtMs = prefs[AppSettingsSchema.telemetryConfirmedAtMs],
+                                )
+                                val currentMain = prefs[AppSettingsSchema.telemetryEnabled]?.toBoolean() == true &&
+                                    validConsent
+                                if (!currentMain) {
+                                    if (prefs[AppSettingsSchema.telemetryEnabled]?.toBoolean() == true) {
+                                        prefs[AppSettingsSchema.telemetryEnabled] = false.toString()
+                                    }
+                                    if (prefs[AppSettingsSchema.telemetryAttachScreenshots]?.toBoolean() == true) {
+                                        prefs[AppSettingsSchema.telemetryAttachScreenshots] = false.toString()
+                                    }
                                 }
                             }
                         }.onFailure {
-                            Timber.w(it, "Failed to self-heal orphaned secondary telemetry consent")
+                            Timber.w(it, "Failed to self-heal unconsented or orphaned telemetry state")
                         }
                     }
                 }
@@ -1196,15 +1223,23 @@ class AppSettingsManager internal constructor(
     }
 
     override suspend fun setTelemetryEnabled(enabled: Boolean): Unit = with(AppSettingsSchema) {
+        val confirmedAt = if (enabled) System.currentTimeMillis().coerceAtLeast(1L) else 0L
         context.dataStore.edit {
             it[telemetryEnabled] = enabled.toString()
-            // 关闭主遥测时同步原子撤回二级优化开关，确保冷重启与内存态严格自洽
-            if (!enabled) {
+            if (enabled) {
+                // PR #1926: 显式开启遥测时同步落盘当前隐私政策版本与确认时间戳
+                it[telemetryPolicyVersion] = AppSettings.TELEMETRY_POLICY_VERSION
+                it[telemetryConfirmedAtMs] = confirmedAt.toString()
+            } else {
+                // 关闭主遥测时同步原子撤回二级优化开关，确保冷重启与内存态严格自洽
                 it[telemetryAttachScreenshots] = false.toString()
             }
         }
         _telemetryEnabled.value = enabled
-        if (!enabled) {
+        if (enabled) {
+            _telemetryPolicyVersion.value = AppSettings.TELEMETRY_POLICY_VERSION
+            _telemetryConfirmedAtMs.value = confirmedAt
+        } else {
             _telemetryAttachScreenshots.value = false
         }
     }
@@ -1212,7 +1247,12 @@ class AppSettingsManager internal constructor(
     override suspend fun setTelemetryAttachScreenshots(enabled: Boolean): Unit = with(AppSettingsSchema) {
         var effective = false
         context.dataStore.edit { prefs ->
-            val mainOn = prefs[telemetryEnabled]?.toBoolean() ?: _telemetryEnabled.value
+            val validConsent = AppSettings.hasValidTelemetryConsent(
+                policyVersion = prefs[telemetryPolicyVersion],
+                confirmedAtMs = prefs[telemetryConfirmedAtMs],
+            )
+            // 仅采信事务内 DataStore 持久化同意态，绝不回退过期内存态
+            val mainOn = prefs[telemetryEnabled]?.toBoolean() == true && validConsent
             effective = mainOn && enabled
             prefs[telemetryAttachScreenshots] = effective.toString()
         }

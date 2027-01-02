@@ -20,10 +20,18 @@ class FlowerHybridEngineTest {
         assertEquals(
             listOf(
                 Triple(FlowerColorId.WHITE, FlowerColorId.RED, FlowerColorId.MORNING_GLORY),
-                Triple(FlowerColorId.PURPLE, FlowerColorId.PURPLE, FlowerColorId.LIGHT_PURPLE),
-                Triple(FlowerColorId.MORNING_GLORY, FlowerColorId.LIGHT_PURPLE, FlowerColorId.LIGHT_BLUE),
+                Triple(FlowerColorId.WHITE, FlowerColorId.PURPLE, FlowerColorId.LIGHT_PURPLE),
+                Triple(FlowerColorId.LIGHT_PURPLE, FlowerColorId.LIGHT_PURPLE, FlowerColorId.LIGHT_BLUE),
             ),
             petuniaRecipes.map { Triple(it.parentA, it.parentB, it.result) },
+        )
+        val petuniaLightBlueTree = FlowerCatalog.buildBreedingTree(FlowerFamilyId.PETUNIA, FlowerColorId.LIGHT_BLUE)
+        assertEquals(1, petuniaLightBlueTree.recipes.size)
+        assertEquals(FlowerColorId.LIGHT_PURPLE, petuniaLightBlueTree.recipes.first().parentA.color)
+        assertEquals(FlowerColorId.LIGHT_PURPLE, petuniaLightBlueTree.recipes.first().parentB.color)
+        assertEquals(
+            setOf(FlowerColorId.WHITE, FlowerColorId.PURPLE),
+            petuniaLightBlueTree.recipes.first().parentA.recipes.first().let { setOf(it.parentA.color, it.parentB.color) },
         )
         assertEquals(
             listOf(
@@ -66,6 +74,12 @@ class FlowerHybridEngineTest {
         val whiteDaisy = FlowerCatalog.lookupDetail(details, FlowerFamilyId.DAISY, FlowerColorId.WHITE)
         assertNotNull("Expected White Daisy detail entry", whiteDaisy)
         assertEquals(FlowerFamilyId.DAISY, whiteDaisy!!.family)
+
+        // PR #1949: 矮牵牛「浅紫」(白+紫) 与「浅蓝」(浅紫+浅紫) 配方同步校验
+        val rawDetails = assetFile.readText(Charsets.UTF_8)
+        assertTrue(rawDetails.contains(""""浅紫矮牵牛""""))
+        assertTrue(rawDetails.contains(""""parents": ["白", "紫"], "child": "浅紫""""))
+        assertTrue(rawDetails.contains(""""parents": ["浅紫", "浅紫"], "child": "浅蓝""""))
     }
 
     @Test

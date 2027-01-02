@@ -802,4 +802,174 @@ class NeighborGiftPlanEngineTest {
         // 隔离留证文件与双损坏哨兵同样不得包含明文 UID 或 CN
         assertNoPlaintextUidOnDisk()
     }
+
+    @Test
+    fun pr1952_namedFavoriteOverridesDislikeTagForTikaExperimentBoxButBroadTagDoesNot() {
+        val experimentBox = "果果乐实验箱"
+        // 1. 构造缇卡：点名最爱「果果乐实验箱」(key="2244") + 一般喜欢 `#木制` + 反感分类 `#学术用品`
+        val tika = receiver(
+            id = "tika",
+            likes = listOf(
+                like(experimentBox, listOf(experimentBox), reaction = GiftReaction.LOVE, key = "2244", found = false),
+                like("木制", listOf(experimentBox), reaction = GiftReaction.LIKE, key = "#木制", found = false),
+            ),
+            dislikes = listOf(
+                dislike("学术用品", listOf(experimentBox), key = "#学术用品", found = false),
+            ),
+        )
+        val opinions = NeighborGiftPlanEngine.opinionsOf(tika)
+        assertEquals(GiftOpinion.LOVE, opinions[experimentBox])
+        assertTrue(NeighborGiftPlanEngine.worthGiving(opinions.getValue(experimentBox)))
+        assertEquals("2244", NeighborGiftPlanEngine.namedFavorite(tika.likes, experimentBox)?.key)
+
+        // 规划器必须正常推荐「果果乐实验箱」且绝不将其作为反感试探礼物
+        val bagSupply = supply(bag = mapOf(experimentBox to (1 to 108.0)))
+        val plan = NeighborGiftPlanEngine.solveGiftPlan(listOf(tika), bagSupply, PlanObjective.COST)
+        val tikaGift = plan.gifts["tika"]
+        assertNotNull("Tika must be recommended named favorite $experimentBox", tikaGift)
+        assertEquals(experimentBox, tikaGift!!.name)
+        assertEquals("2244", tikaGift.match.key)
+        assertTrue(tikaGift.fresh)
+        assertTrue("Named favorite must never be proposed for dislike test", NeighborGiftPlanEngine.dislikeTests(tika, bagSupply).isEmpty())
+
+        // 解锁提示：点名最爱为 Clear，一般标签 `#木制` 与反感标签 `#学术用品` 均被点名最爱阻断
+        assertEquals(GiftUnlockHint.Clear, giftUnlockHint(tika, GiftReaction.LOVE, "2244", experimentBox))
+        assertEquals(GiftUnlockHint.Clear, giftUnlockHint(tika, experimentBox))
+        assertEquals(
+            GiftUnlockHint.Blocked(byTagOrItem = experimentBox, reaction = GiftReaction.LOVE, consumesDailyAttempt = true),
+            giftUnlockHint(tika, GiftReaction.LIKE, "#木制", experimentBox),
+        )
+        assertEquals(
+            GiftUnlockHint.Blocked(byTagOrItem = experimentBox, reaction = GiftReaction.LOVE, consumesDailyAttempt = true),
+            giftUnlockHint(tika, GiftReaction.DISLIKE, "#学术用品", experimentBox),
+        )
+
+        // 2. 结合真实资产验证缇卡档案中的「果果乐实验箱」可正常推荐
+        val realCatalog = loadRealCatalog(withLiving = true)
+        val realTika = realCatalog.buildReceiver(
+            neighborId = "tika",
+            found = mapOf(
+                GiftReaction.LOVE to mapOf("2244" to false),
+                GiftReaction.DISLIKE to mapOf("#学术用品" to false),
+            ),
+        )!!
+        assertEquals(GiftOpinion.LOVE, NeighborGiftPlanEngine.opinionsOf(realTika)[experimentBox])
+        val realPlan = NeighborGiftPlanEngine.solveGiftPlan(listOf(realTika), bagSupply, PlanObjective.COST)
+        assertEquals(experimentBox, realPlan.gifts["tika"]?.name)
+
+        // 3. 宽泛标签（`#` 开头）即使标记为 LOVE 也不得压过反感标签
+        val broadTagReceiver = receiver(
+            id = "heyu",
+            likes = listOf(like("绿色", listOf("斗笠", "盆栽"), reaction = GiftReaction.LOVE, key = "#绿色")),
+            dislikes = listOf(dislike("古典", listOf("斗笠"), key = "#古典")),
+        )
+        assertNull(NeighborGiftPlanEngine.namedFavorite(broadTagReceiver.likes, "斗笠"))
+        assertEquals(GiftOpinion.MIXED, NeighborGiftPlanEngine.opinionsOf(broadTagReceiver)["斗笠"])
+        val broadPlan = NeighborGiftPlanEngine.solveGiftPlan(
+            listOf(broadTagReceiver),
+            supply(bag = mapOf("斗笠" to (1 to 1.0), "盆栽" to (1 to 50.0))),
+            PlanObjective.COST,
+        )
+        assertEquals("盆栽", broadPlan.gifts["heyu"]?.name)
+    }
+
+    @Test
+    fun pr1952_fertilizerTagMigratesFromLegacyKeyPreservingTouchedLearnedAndUndo() {
+        // 1. 真实资产与目录使用规范标签「肥料」（不再残留「肥料袋」）
+        val catalog = loadRealCatalog(withLiving = true)
+        val yunguo = catalog.neighbor("yunguo")!!
+        val fertilizerEntry = yunguo.gifts.like.firstOrNull { it.name == "肥料" }
+        assertNotNull("Expected yunguo like tag '肥料' in neighbors.json", fertilizerEntry)
+        assertNull("Legacy tag '肥料袋' must be removed from neighbors.json", yunguo.gifts.like.firstOrNull { it.name == "肥料袋" })
+        assertEquals("#肥料", giftKey(fertilizerEntry!!))
+        assertEquals("肥料", preferenceByKey(yunguo, GiftReaction.LIKE, "#肥料")?.gift?.name)
+
+        val tagItems = catalog.giftTagItems("肥料", "yunguo")
+        assertNotNull("Expected giftTagItems for '肥料'", tagItems)
+        assertTrue("速生促根肥" in tagItems!!.items)
+        assertTrue("精品提质肥" in tagItems.items)
+        assertTrue("硕果累累肥" in tagItems.items)
+        assertTrue("肥料" in NeighborGiftCatalog.OTHER_WIKI_TAGS)
+        assertFalse("肥料袋" in NeighborGiftCatalog.OTHER_WIKI_TAGS)
+
+        // 2. 存储加载期迁移：保留 found / touched / sent.learned 撤销关系，且不误改其他友邻
+        for (known in listOf(true, false)) {
+            val dir = tempFolder.newFolder("fertilizer_migrate_$known")
+            val accountId = "default"
+            val file = NeighborPreferenceStore.accountFileFor(dir, accountId)
+            val stamp = 1_766_000_000_000L
+            file.writeText(
+                """
+                {
+                  "schemaVersion": 1,
+                  "updatedAtMs": $stamp,
+                  "found": {
+                    "yunguo": { "like": { "#肥料袋": $known } },
+                    "other": { "like": { "#肥料袋": false } }
+                  },
+                  "touched": {
+                    "yunguo": { "like": { "#肥料袋": $stamp } }
+                  },
+                  "sent": {
+                    "yunguo": {
+                      "day": "2026-12-23",
+                      "gift": "30109",
+                      "learned": { "kind": "like", "key": "#肥料袋" }
+                    }
+                  }
+                }
+                """.trimIndent(),
+                Charsets.UTF_8,
+            )
+
+            val store = NeighborPreferenceStore(storageDir = dir, clock = { stamp + 1000L })
+            store.setActiveAccount(accountId)
+            assertEquals(known, store.getPreference(accountId, "yunguo", GiftReaction.LIKE, "#肥料"))
+            assertNull(store.getPreference(accountId, "yunguo", GiftReaction.LIKE, "#肥料袋"))
+            assertEquals(stamp, store.getTouchedAtMs(accountId, "yunguo", GiftReaction.LIKE, "#肥料"))
+            assertNull(store.getTouchedAtMs(accountId, "yunguo", GiftReaction.LIKE, "#肥料袋"))
+            assertEquals("#肥料", store.getSentGift(accountId, "yunguo")?.learned?.key)
+            // 其他友邻的条目不受影响
+            assertEquals(false, store.getPreference(accountId, "other", GiftReaction.LIKE, "#肥料袋"))
+
+            // 迁移后的撤销关系仍可正常回滚已学习的 `#肥料`
+            if (known) {
+                assertTrue(store.undoSentGift(accountId, "yunguo"))
+                assertNull(store.getPreference(accountId, "yunguo", GiftReaction.LIKE, "#肥料"))
+                assertNull(store.getSentGift(accountId, "yunguo"))
+            }
+        }
+
+        // 3. 若磁盘同时存在 `#肥料袋` 与独立的 `#肥料`：保留 `#肥料` 现值并清除旧送礼 learned，防误撤新标记
+        val conflictDir = tempFolder.newFolder("fertilizer_migrate_both")
+        val conflictFile = NeighborPreferenceStore.accountFileFor(conflictDir, "default")
+        conflictFile.writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "updatedAtMs": 2000,
+              "found": {
+                "yunguo": { "like": { "#肥料袋": true, "#肥料": false } }
+              },
+              "touched": {
+                "yunguo": { "like": { "#肥料袋": 1000, "#肥料": 2000 } }
+              },
+              "sent": {
+                "yunguo": {
+                  "day": "2026-12-23",
+                  "gift": "30109",
+                  "learned": { "kind": "like", "key": "#肥料袋" }
+                }
+              }
+            }
+            """.trimIndent(),
+            Charsets.UTF_8,
+        )
+        val conflictStore = NeighborPreferenceStore(storageDir = conflictDir, clock = { 3000L })
+        conflictStore.setActiveAccount("default")
+        assertEquals(false, conflictStore.getPreference("default", "yunguo", GiftReaction.LIKE, "#肥料"))
+        assertNull(conflictStore.getPreference("default", "yunguo", GiftReaction.LIKE, "#肥料袋"))
+        assertEquals(2000L, conflictStore.getTouchedAtMs("default", "yunguo", GiftReaction.LIKE, "#肥料"))
+        assertNull(conflictStore.getSentGift("default", "yunguo")?.learned)
+    }
 }

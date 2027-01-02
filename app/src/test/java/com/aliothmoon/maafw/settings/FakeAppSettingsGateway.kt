@@ -218,9 +218,16 @@ class FakeAppSettingsGateway : AppSettingsGateway {
 
     override val telemetryEnabled = MutableStateFlow(false)
 
+    override val telemetryPolicyVersion = MutableStateFlow("")
+
+    override val telemetryConfirmedAtMs = MutableStateFlow(0L)
+
     override suspend fun setTelemetryEnabled(enabled: Boolean) {
         telemetryEnabled.value = enabled
-        if (!enabled) {
+        if (enabled) {
+            telemetryPolicyVersion.value = AppSettings.TELEMETRY_POLICY_VERSION
+            telemetryConfirmedAtMs.value = System.currentTimeMillis().coerceAtLeast(1L)
+        } else {
             telemetryAttachScreenshots.value = false
         }
     }
@@ -504,6 +511,8 @@ class FakeAppSettingsGateway : AppSettingsGateway {
         skipStartAppWhenInWorld.value = true
         telemetryEnabled.value = false
         telemetryAttachScreenshots.value = false
+        telemetryPolicyVersion.value = ""
+        telemetryConfirmedAtMs.value = 0L
         updateChannel.value = UpdateChannel.STABLE
         updateSource.value = UpdateSource.GITHUB
         pipOnHome.value = true

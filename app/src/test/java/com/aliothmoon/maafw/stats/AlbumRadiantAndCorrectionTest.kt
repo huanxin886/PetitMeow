@@ -392,4 +392,170 @@ class AlbumRadiantAndCorrectionTest {
         assertEquals(2, crops.map { it.id }.toSet().size)
         assertEquals(setOf(jpegA, jpegB), crops.map { it.jpegBase64 }.toSet())
     }
+
+    @Test
+    fun pr1917_unmarkBeforeGuardProtectsNewlyMarkedAndReMarkedItemsAcrossReloadAndConfirm() {
+        val catalog = loadRepoCatalog()
+        val dir = tempDir("album_unmark_before_")
+        var nowMs = 1_000L
+        val store = AlbumProgressStore(dir, catalog, clock = { nowMs })
+        val fishList = catalog.speciesByKind(HarvestKind.FISH)
+        val fishOld = fishList[0]
+        val fishRemarked = fishList[1]
+        val fishRadiant = fishList[2]
+        val fishNewAfterScan = fishList[3]
+
+        // 1. t=1000 标记 3 条生物，重复标记不覆盖原始时间戳
+        store.setCollectedBatch(listOf(fishOld.id, fishRemarked.id, fishRadiant.id), true)
+        assertEquals(1_000L, store.getCollectedAtMs(fishOld.id))
+        nowMs = 1_500L
+        store.setCollectedBatch(listOf(fishOld.id), true)
+        assertEquals(1_000L, store.getCollectedAtMs(fishOld.id))
+
+        // 2. t=2000 扫描启动（unmarkBeforeMs = 2000L）
+        nowMs = 2_000L
+        val preScan = store.capturePreScanSnapshot(scanStartedAtMs = nowMs)
+
+        // 3. t=2500 扫描中途/延迟期间：用户取消并重新标记 fishRemarked、标记 fishRadiant 为焕彩、新增 fishNewAfterScan
+        nowMs = 2_500L
+        assertFalse(store.toggleCollected(fishRemarked.id))
+        assertTrue(store.toggleCollected(fishRemarked.id))
+        assertEquals(2_500L, store.getCollectedAtMs(fishRemarked.id))
+        assertTrue(store.setRadiant(fishRadiant.id, true))
+        assertTrue(store.toggleCollected(fishNewAfterScan.id))
+        assertEquals(2_500L, store.getCollectedAtMs(fishNewAfterScan.id))
+
+        // 4. 即使重启重载，`collectedAtMs` 已持久化，迟到扫描携 `unmarkBeforeMs = 2000L` 仍精准护栏
+        val reloaded = AlbumProgressStore(dir, catalog, clock = { nowMs })
+        assertEquals(1_000L, reloaded.getCollectedAtMs(fishOld.id))
+        assertEquals(2_500L, reloaded.getCollectedAtMs(fishRemarked.id))
+
+        val proposal = reloaded.applySafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 0,
+                    reportedTotal = fishList.size,
+                    matchedNames = emptyList(),
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan + fishNewAfterScan.id,
+            unmarkBeforeMs = 2_000L,
+        )
+        assertEquals(2_000L, proposal.unmarkBeforeMs)
+        assertEquals(setOf(fishOld.id), proposal.stale)
+        assertFalse(fishRemarked.id in proposal.stale)
+        assertFalse(fishRadiant.id in proposal.stale)
+        assertFalse(fishNewAfterScan.id in proposal.stale)
+
+        // 5. 写锁内二次复核：即使调用方把 4 条全传入 confirmStaleCleanup，也只移除早于 unmarkBefore 且未焕彩的 fishOld
+        val cleanup = reloaded.confirmStaleCleanup(
+            toRemove = setOf(fishOld.id, fishRemarked.id, fishRadiant.id, fishNewAfterScan.id),
+            toKeep = emptySet(),
+            unmarkBeforeMs = 2_000L,
+        )
+        assertTrue(cleanup.persisted)
+        assertEquals(1, cleanup.removedCount)
+        assertFalse(fishOld.id in reloaded.state.value.collectedIds)
+        assertTrue(fishRemarked.id in reloaded.state.value.collectedIds)
+        assertTrue(fishRadiant.id in reloaded.state.value.collectedIds)
+        assertTrue(fishRadiant.id in reloaded.state.value.radiantSpeciesIds)
+        assertTrue(fishNewAfterScan.id in reloaded.state.value.collectedIds)
+        assertNull(reloaded.pendingProposal.value)
+    }
+
+    @Test
+    fun pr1917_confirmStaleCleanupRechecksPostProposalManualRemarkUnderLock() {
+        val catalog = loadRepoCatalog()
+        var nowMs = 1_000L
+        val store = AlbumProgressStore(tempDir("album_confirm_recheck_"), catalog, clock = { nowMs })
+        val fishList = catalog.speciesByKind(HarvestKind.FISH)
+        val fishA = fishList[0]
+        val fishB = fishList[1]
+
+        store.setCollectedBatch(listOf(fishA.id, fishB.id), true)
+        nowMs = 2_000L
+        val preScan = store.capturePreScanSnapshot(scanStartedAtMs = nowMs)
+
+        // 扫描结束提出 fishA & fishB 待清理（携带 unmarkBeforeMs = 2000L）
+        nowMs = 3_000L
+        val proposal = store.applySafeSync(
+            reports = listOf(
+                AlbumTabSyncReport(
+                    tabKey = "fish",
+                    reportedCount = 0,
+                    reportedTotal = fishList.size,
+                    matchedNames = emptyList(),
+                ),
+            ),
+            accountCertain = true,
+            preScanMarkedIds = preScan,
+        )
+        assertEquals(setOf(fishA.id, fishB.id), proposal.stale)
+        assertEquals(2_000L, proposal.unmarkBeforeMs)
+
+        // 用户在确认弹窗停留期间手动取消再重标 fishB（时间戳变为 3500 >= 2000）
+        nowMs = 3_500L
+        store.toggleCollected(fishB.id)
+        store.toggleCollected(fishB.id)
+
+        // 随后直接点确认（不显式传 unmarkBeforeMs，沿用 pendingProposal.unmarkBeforeMs）：fishB 被护栏保护
+        val res = store.confirmStaleCleanup(
+            toRemove = setOf(fishA.id, fishB.id),
+            toKeep = emptySet(),
+        )
+        assertTrue(res.persisted)
+        assertEquals(1, res.removedCount)
+        assertFalse(fishA.id in store.state.value.collectedIds)
+        assertTrue(fishB.id in store.state.value.collectedIds)
+        assertNull(store.pendingProposal.value)
+    }
+
+    @Test
+    fun pr1917_onMetricHonorsUnmarkBeforeMsFromAsyncDonePayload() {
+        val catalog = loadRepoCatalog()
+        var nowMs = 1_000L
+        val store = AlbumProgressStore(tempDir("album_metric_unmark_"), catalog, clock = { nowMs })
+        val fishList = catalog.speciesByKind(HarvestKind.FISH)
+        val fishOld = fishList[0]
+        val fishRecent = fishList[1]
+
+        store.toggleCollected(fishOld.id)
+        nowMs = 3_000L
+        store.toggleCollected(fishRecent.id)
+
+        // 迟到的异步扫描结果上报 scan_started_at_ms = 2000：仅 fishOld 进入 stale，fishRecent 受保护
+        val doneJson = """
+            {
+              "phase": "album_sync_done",
+              "categories": "fish",
+              "account_certain": true,
+              "guessed": false,
+              "unmark_before_ms": 2000,
+              "total": ${fishList.size},
+              "tabs": {
+                "fish": {
+                  "count": 0,
+                  "total": ${fishList.size},
+                  "guessed": false,
+                  "names": []
+                }
+              }
+            }
+        """.trimIndent()
+        store.onMetric(
+            ParsedMetricPayload(
+                phase = AlbumProgressStore.PHASE_ALBUM_SYNC_DONE,
+                extras = mapOf("categories" to "fish", "account_certain" to "true"),
+                rawJson = doneJson,
+            ),
+        )
+
+        val pending = store.pendingProposal.value
+        assertNotNull(pending)
+        assertEquals(2_000L, pending!!.unmarkBeforeMs)
+        assertEquals(setOf(fishOld.id), pending.stale)
+        assertFalse(fishRecent.id in pending.stale)
+    }
 }
