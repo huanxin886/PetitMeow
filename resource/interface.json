@@ -713,6 +713,7 @@
         "SixPond_AutoClaimFootprints",
         "SixPond_RadiantScreenshot",
         "SixPond_TurboCastV4",
+        "SixPond_AimJudgements",
         "SixPond_CastStrategy",
         "SixPond_TargetQuality",
         "SixPond_FastBite",
@@ -8819,6 +8820,58 @@
             }
           },
           "description": "$option.SixPond_TurboCastV4.case.on.description"
+        }
+      ]
+    },
+    "SixPond_AimJudgements": {
+      "type": "select",
+      "label": "$option.SixPond_AimJudgements.label",
+      "description": "$option.SixPond_AimJudgements.description",
+      "default_case": "2",
+      "cases": [
+        {
+          "name": "2",
+          "label": "$option.SixPond_AimJudgements.case.2.label",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "six_pond_aim_judgements": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "$option.SixPond_AimJudgements.case.3.label",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "six_pond_aim_judgements": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "4",
+          "label": "$option.SixPond_AimJudgements.case.4.label",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "six_pond_aim_judgements": 4
+              }
+            }
+          }
+        },
+        {
+          "name": "auto",
+          "label": "$option.SixPond_AimJudgements.case.auto.label",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "six_pond_aim_judgements": 0
+              }
+            }
+          }
         }
       ]
     },

@@ -119,6 +119,26 @@ SixPondFishingConfig SixPondFishingConfig::from_json(std::string_view json_text)
     cfg.auto_refill_food_bag = read_bool("auto_refill_food_bag", cfg.auto_refill_food_bag);
     cfg.travel_food = read_bool("travel_food", cfg.travel_food);
     cfg.six_pond_turbo_v4 = read_bool("six_pond_turbo_v4", cfg.six_pond_turbo_v4);
+    if (const JsonValue* aj = o.find("six_pond_aim_judgements"); aj != nullptr) {
+        int parsed = cfg.six_pond_aim_judgements;
+        if (aj->is_number()) {
+            parsed = aj->as_int(cfg.six_pond_aim_judgements);
+        } else if (aj->is_string()) {
+            const std::string& raw = aj->as_string();
+            if (raw == "auto" || raw == "0") {
+                parsed = 0;
+            } else if (raw == "2") {
+                parsed = 2;
+            } else if (raw == "3") {
+                parsed = 3;
+            } else if (raw == "4") {
+                parsed = 4;
+            }
+        }
+        if (parsed == 0 || parsed == 2 || parsed == 3 || parsed == 4) {
+            cfg.six_pond_aim_judgements = parsed;
+        }
+    }
     if (const JsonValue* cs = o.find("cast_strategy"); cs != nullptr && cs->is_string()) {
         cfg.cast_strategy = parse_six_pond_cast_strategy(cs->as_string(), cfg.raw_cast_strategy);
     }

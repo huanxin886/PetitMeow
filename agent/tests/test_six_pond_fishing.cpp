@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "petit/coord_mapper.hpp"
+#include "petit/cast_calibration.hpp"
 #include "petit/fishing_tuning_profile.hpp"
 #include "petit/pond.hpp"
 #include "petit/tasks.hpp"
@@ -1113,7 +1114,7 @@ void test_six_pond_flick_cast_v2_gain_and_step() {
     EXPECT_TRUE(!store.observe_y(SixPondFlickScene::Right0, -100.0, 0.40));
     EXPECT_TRUE(store.observe_x(SixPondFlickScene::Left, 1.60));
     EXPECT_TRUE(store.observe_x(SixPondFlickScene::Left, 1.70));
-    EXPECT_TRUE(!store.observe_x(SixPondFlickScene::Left, 2.50)); // 超上限过滤
+    EXPECT_TRUE(!store.observe_x(SixPondFlickScene::Left, 3.50)); // 超上限 (kMaxGain=3.00) 过滤
     EXPECT_TRUE(store.observe_y(SixPondFlickScene::Left, -120.0, 0.80));
     EXPECT_TRUE(store.observe_y(SixPondFlickScene::Left, -150.0, 0.84));
     EXPECT_TRUE(store.observe_y(SixPondFlickScene::Left, 80.0, 1.48));
@@ -1192,12 +1193,120 @@ void test_closed_loop_pivot_planner_stage_a2() {
     EXPECT_TRUE(right_need_cross.angle_rad >= -0.34 * kPi && right_need_cross.angle_rad <= -0.25 * kPi);
     EXPECT_TRUE(right_need_cross.dur_s >= 0.195);
 
-    // (c) 右池同池续钓 22° 内免冗余微转
+    // (c) 右池同池续钓免冗余微转；R25 验证右池 +37° 三态分流 + 两段式 L 型微转与 bias=0° 隔离
     const auto skip_right = plan_six_pond_body_pivot(
         SixPondPondSideState::RightPool, "A2", 0.0, /*force_strong=*/false,
         /*station_pivoted=*/true, /*pool_changed=*/false, right_already_clear.angle_rad, 860.0,
         820.0, 280.0, 640.0, 450.0, right_box, /*divider_x_720=*/580.0);
     EXPECT_TRUE(!skip_right.should_pivot);
+    EXPECT_TRUE(!skip_right.has_face_tap);
+
+    // 态 1a：Center -> B2 +37°（R26：一段 -0.25π 顺步道右滑 0.72/215ms + 二段原地转正面水 [-0.65π,-0.58π] 0.56/95ms）
+    const auto right_bias37 = plan_six_pond_body_pivot(
+        SixPondPondSideState::Center, "B2", 37.0, /*force_strong=*/false,
+        /*station_pivoted=*/false, /*pool_changed=*/true, -1.57, 640.0,
+        750.0, 236.0, 640.0, 450.0, right_box, std::nullopt);
+    EXPECT_TRUE(right_bias37.should_pivot);
+    EXPECT_TRUE(right_bias37.has_face_tap);
+    EXPECT_TRUE(std::abs(right_bias37.angle_rad - (-0.25 * kPi)) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37.mag - 0.72) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37.dur_s - 0.215) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37.settle_s - 0.040) < 1e-6);
+    EXPECT_TRUE(right_bias37.face_angle_rad >= -0.58 * kPi - 1e-6 &&
+                right_bias37.face_angle_rad <= -0.50 * kPi + 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37.face_mag - 0.60) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37.face_dur_s - 0.145) < 1e-6);
+
+    // 态 1b：LeftPool / LeftPool37 -> B2/A2 +37° 换池走顺步道 L 型两段微转（R42: 一段 245ms 落南岸中段防顶东角）
+    const auto right_bias37_from_left = plan_six_pond_body_pivot(
+        SixPondPondSideState::LeftPool, "B2", 37.0, /*force_strong=*/false,
+        /*station_pivoted=*/true, /*pool_changed=*/true, -2.45, 420.0,
+        580.0, 236.0, 640.0, 450.0, right_box, std::nullopt);
+    EXPECT_TRUE(right_bias37_from_left.should_pivot);
+    EXPECT_TRUE(right_bias37_from_left.has_face_tap);
+    EXPECT_TRUE(std::abs(right_bias37_from_left.angle_rad - (-0.25 * kPi)) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_from_left.mag - 0.72) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_from_left.dur_s - 0.245) < 1e-6);
+    const auto right_bias37_from_left37 = plan_six_pond_body_pivot(
+        SixPondPondSideState::LeftPool37, "A2", 37.0, /*force_strong=*/false,
+        /*station_pivoted=*/true, /*pool_changed=*/true, -1.75, 420.0,
+        580.0, 236.0, 640.0, 450.0, right_box, std::nullopt);
+    EXPECT_TRUE(right_bias37_from_left37.should_pivot && right_bias37_from_left37.has_face_tap);
+    EXPECT_TRUE(std::abs(right_bias37_from_left37.dur_s - 0.245) < 1e-6);
+    EXPECT_TRUE(right_bias37_from_left.face_angle_rad >= -0.58 * kPi - 1e-6 &&
+                right_bias37_from_left.face_angle_rad <= -0.50 * kPi + 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_from_left.face_mag - 0.60) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_from_left.face_dur_s - 0.145) < 1e-6);
+
+    // 态 1c（R42）：已在 RightPool37 + force_strong 严禁再按 -45° 右滑撞东墙（防东墙红球与镜头防穿墙自动右甩），
+    // 直接原地偏左 -0.58π (-104.4°) 0.64/165ms 正对池心！
+    const auto right_bias37_strong = plan_six_pond_body_pivot(
+        SixPondPondSideState::RightPool37, "B2", 37.0, /*force_strong=*/true,
+        /*station_pivoted=*/true, /*pool_changed=*/false, -0.40 * kPi, 640.0,
+        640.0, 200.0, 640.0, 450.0,
+        SixPondPoolBox{true, 540.0, 140.0, 740.0, 320.0, 640.0, 220.0}, std::nullopt);
+    EXPECT_TRUE(right_bias37_strong.should_pivot);
+    EXPECT_TRUE(!right_bias37_strong.has_face_tap);
+    EXPECT_TRUE(std::abs(right_bias37_strong.angle_rad - (-0.58 * kPi)) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_strong.mag - 0.64) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_strong.dur_s - 0.165) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_strong.settle_s - 0.036) < 1e-6);
+
+    const auto right_bias37_strong_clear = plan_six_pond_body_pivot(
+        SixPondPondSideState::RightPool37, "B2", 37.0, /*force_strong=*/true,
+        /*station_pivoted=*/true, /*pool_changed=*/false, -0.40 * kPi, 640.0,
+        640.0, 200.0, 640.0, 450.0,
+        SixPondPoolBox{true, 540.0, 140.0, 740.0, 320.0, 640.0, 220.0}, std::nullopt,
+        SixPondShoreMargins{true, 20.0, 88.0});
+    EXPECT_TRUE(right_bias37_strong_clear.should_pivot && !right_bias37_strong_clear.has_face_tap);
+    EXPECT_TRUE(std::abs(right_bias37_strong_clear.angle_rad - (-0.58 * kPi)) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_strong_clear.dur_s - 0.165) < 1e-6);
+
+    // 态 2：RightPool37 刚钓获后（station_pivoted=false, !pool_changed, !force_strong）原地 135ms 彻底转正角平分线不右移
+    const auto right_bias37_post_catch = plan_six_pond_body_pivot(
+        SixPondPondSideState::RightPool37, "A2", 37.0, /*force_strong=*/false,
+        /*station_pivoted=*/false, /*pool_changed=*/false, -0.60 * kPi, 720.0,
+        750.0, 236.0, 640.0, 450.0, right_box, std::nullopt);
+    EXPECT_TRUE(right_bias37_post_catch.should_pivot);
+    EXPECT_TRUE(!right_bias37_post_catch.has_face_tap);
+    EXPECT_TRUE(right_bias37_post_catch.angle_rad >= -0.58 * kPi - 1e-6 &&
+                right_bias37_post_catch.angle_rad <= -0.50 * kPi + 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_post_catch.mag - 0.60) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_post_catch.dur_s - 0.135) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_post_catch.settle_s - 0.036) < 1e-6);
+
+    // 态 3a：RightPool37 同池已对正续钓（station_pivoted=true，角度差 <=0.42）直接 0ms 跳过
+    const auto right_bias37_skip = plan_six_pond_body_pivot(
+        SixPondPondSideState::RightPool37, "A2", 37.0, /*force_strong=*/false,
+        /*station_pivoted=*/true, /*pool_changed=*/false, -0.55 * kPi, 720.0,
+        600.0, 230.0, 640.0, 450.0, right_box, std::nullopt);
+    EXPECT_TRUE(!right_bias37_skip.should_pivot);
+    EXPECT_TRUE(!right_bias37_skip.has_face_tap);
+
+    // 态 3b：RightPool37 同池已对正但角度差 >0.42 时轻微转正（115ms，无二段）
+    const auto right_bias37_adjust = plan_six_pond_body_pivot(
+        SixPondPondSideState::RightPool37, "A2", 37.0, /*force_strong=*/false,
+        /*station_pivoted=*/true, /*pool_changed=*/false, -0.35 * kPi, 720.0,
+        520.0, 230.0, 640.0, 450.0, right_box, std::nullopt);
+    EXPECT_TRUE(right_bias37_adjust.should_pivot);
+    EXPECT_TRUE(!right_bias37_adjust.has_face_tap);
+    EXPECT_TRUE(right_bias37_adjust.angle_rad >= -0.58 * kPi - 1e-6 &&
+                right_bias37_adjust.angle_rad <= -0.50 * kPi + 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_adjust.mag - 0.58) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_adjust.dur_s - 0.115) < 1e-6);
+    EXPECT_TRUE(std::abs(right_bias37_adjust.settle_s - 0.032) < 1e-6);
+
+    // R37：already_right_of_div 在 force_strong 失败重试（非贴坎）时朝右池水心对正 [-0.46π, -0.36π] 0.60/165ms，禁止正北撞入 curb=12px
+    const auto right_clear_strong = plan_six_pond_body_pivot(
+        SixPondPondSideState::RightPool, "A2", 0.0, /*force_strong=*/true,
+        /*station_pivoted=*/true, /*pool_changed=*/false, -0.40 * kPi, 860.0,
+        920.0, 260.0, 640.0, 450.0, right_box, /*divider_x_720=*/580.0);
+    EXPECT_TRUE(right_clear_strong.should_pivot);
+    EXPECT_TRUE(!right_clear_strong.has_face_tap);
+    EXPECT_TRUE(std::abs(right_clear_strong.mag - 0.60) < 1e-6);
+    EXPECT_TRUE(std::abs(right_clear_strong.dur_s - 0.165) < 1e-6);
+    EXPECT_TRUE(right_clear_strong.angle_rad >= -0.46 * kPi - 1e-6 &&
+                right_clear_strong.angle_rad <= -0.36 * kPi + 1e-6);
 
     // (d) Stage A6b+A8b：左抬高池（A3/B3）远北隔堤凹角物理死区精滤（cx>=460,cy<=135）；
     // 南半区 cy>=298 经红十字实景核查确认为真实鱼影，放行交由 L 型绕块步进主动钓起。
@@ -1220,6 +1329,3529 @@ void test_closed_loop_pivot_planner_stage_a2() {
     EXPECT_TRUE(!is_unreachable_six_pond_left_dead_zone(-1, 37.0, 518.0, 320.0));
 }
 
+void test_six_pond_aim_judgements_config_parsing() {
+    using petit::six_pond::SixPondFishingConfig;
+    const auto def_cfg = SixPondFishingConfig::from_json("{}");
+    EXPECT_TRUE(def_cfg.six_pond_aim_judgements == 2);
+    EXPECT_TRUE(def_cfg.six_pond_turbo_v4);
+
+    EXPECT_TRUE(SixPondFishingConfig::from_json(R"({"six_pond_aim_judgements":2})").six_pond_aim_judgements == 2);
+    EXPECT_TRUE(SixPondFishingConfig::from_json(R"({"six_pond_aim_judgements":3})").six_pond_aim_judgements == 3);
+    EXPECT_TRUE(SixPondFishingConfig::from_json(R"({"six_pond_aim_judgements":4})").six_pond_aim_judgements == 4);
+    EXPECT_TRUE(SixPondFishingConfig::from_json(R"({"six_pond_aim_judgements":0})").six_pond_aim_judgements == 0);
+    EXPECT_TRUE(SixPondFishingConfig::from_json(R"({"six_pond_aim_judgements":"auto"})").six_pond_aim_judgements == 0);
+    EXPECT_TRUE(SixPondFishingConfig::from_json(R"({"six_pond_aim_judgements":"3"})").six_pond_aim_judgements == 3);
+    // 非法取值保持默认 2
+    EXPECT_TRUE(SixPondFishingConfig::from_json(R"({"six_pond_aim_judgements":99})").six_pond_aim_judgements == 2);
+    EXPECT_TRUE(SixPondFishingConfig::from_json(R"({"six_pond_aim_judgements":1})").six_pond_aim_judgements == 2);
+}
+
+// ----------------------------------------------------------------------------
+// 15. 六池 4.0 极速抛竿端到端行为单测（合成帧 + FakeClock + TouchEvent 轨迹）
+// ----------------------------------------------------------------------------
+struct TurboCastTouchEvent {
+    double ts = 0.0;
+    std::string op;
+    int contact = 0;
+    int x = 0;
+    int y = 0;
+};
+
+class TurboCastRecordingTouch final : public petit::ITouchBackend {
+public:
+    FakeClock* clock = nullptr;
+    std::vector<TurboCastTouchEvent> events;
+
+    bool touch_down(int contact, int x, int y, int) override {
+        events.push_back({clock ? clock->now_s() : 0.0, "down", contact, x, y});
+        return true;
+    }
+    bool touch_move(int contact, int x, int y, int) override {
+        events.push_back({clock ? clock->now_s() : 0.0, "move", contact, x, y});
+        return true;
+    }
+    bool touch_up(int contact) override {
+        events.push_back({clock ? clock->now_s() : 0.0, "up", contact, 0, 0});
+        return true;
+    }
+    bool click(int x, int y, int contact, int) override {
+        events.push_back({clock ? clock->now_s() : 0.0, "click", contact, x, y});
+        return true;
+    }
+    bool swipe(int, int, int, int, int, int, int) override { return true; }
+};
+
+class TurboCastLambdaFrames final : public petit::IFrameSource {
+public:
+    explicit TurboCastLambdaFrames(std::function<petit::Image(int)> fn) : fn_(std::move(fn)) {}
+    petit::Result<petit::Image> capture() override {
+        ++captures;
+        return petit::Result<petit::Image>::success(fn_(captures));
+    }
+    int captures = 0;
+
+private:
+    std::function<petit::Image(int)> fn_;
+};
+
+petit::Image make_water_bg_frame(int variant_id) {
+    petit::Image img(1280, 720, 3);
+    img.fill_bgr(155, 110, 40);
+    // 随 variant_id 变动可见区域像素，用于可控区分「同帧缓存重读」与「真实新渲染帧」。
+    const std::uint8_t v = static_cast<std::uint8_t>(40 + (variant_id * 37) % 180);
+    img.fill_rect_bgr(petit::Rect{200, 120, 420, 260}, v, static_cast<std::uint8_t>(255 - v), 120);
+    return img;
+}
+
+void draw_red_knob_circle(petit::Image& img, petit::Point c, int r) {
+    const int y0 = std::max(0, c.y - r);
+    const int y1 = std::min(img.height() - 1, c.y + r);
+    const int x0 = std::max(0, c.x - r);
+    const int x1 = std::min(img.width() - 1, c.x + r);
+    for (int y = y0; y <= y1; ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = x0; x <= x1; ++x) {
+            const int dx = x - c.x;
+            const int dy = y - c.y;
+            if (dx * dx + dy * dy <= r * r) {
+                row[x * 3 + 0] = 25;
+                row[x * 3 + 1] = 30;
+                row[x * 3 + 2] = 235;
+            }
+        }
+    }
+}
+
+petit::BobberHit make_turbo_bobber(petit::BobberState st, petit::Point center, double conf = 0.92) {
+    petit::BobberHit bh{};
+    bh.state = st;
+    bh.center = center;
+    bh.scale = 1.0;
+    bh.ai_used = true;
+    bh.ai_confidence = conf;
+    if (st == petit::BobberState::Hit) {
+        bh.ai_label = petit::ReticleClass::Solid;
+        bh.ai_probs = {0.01, std::max(0.0, 0.98 - conf), conf, 0.01};
+    } else if (st == petit::BobberState::Miss) {
+        bh.ai_label = petit::ReticleClass::Miss;
+        bh.ai_probs = {0.02, conf, 0.03, 0.03};
+    } else if (st == petit::BobberState::Red) {
+        bh.ai_label = petit::ReticleClass::Red;
+        bh.ai_probs = {0.01, 0.02, 0.02, conf};
+    }
+    return bh;
+}
+
+double test_720p_dpi_ratio() {
+    const int phys_short = petit::resolve_display_short_side(720, 0);
+    const int eff_dpi = petit::resolve_display_dpi(phys_short, 0);
+    return std::clamp(petit::reticle_radial_gain_720(phys_short, eff_dpi) / 1.72, 0.55, 2.20);
+}
+
+// 15A. 近靶 err_px<=3 未触边绝不误判 Clamped/edge_saturated，且真触边饱和必报 Clamped
+void test_turbo_cast_v4_near_target_not_clamped_vs_real_edge_saturated() {
+    using namespace petit;
+    using namespace petit::six_pond;
+    const double dpi_r = test_720p_dpi_ratio();
+
+    // (a) j=1 落到距鱼 2px（仍虚线），进入 j=2 原位复核转实线 -> HitCast（非 Clamped）
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Single, 1.35 * dpi_r, dpi_r);
+        (void)gains.observe_y(SixPondFlickScene::Single, -50.0, 0.90 * dpi_r, dpi_r);
+        std::uint64_t fseq = 0;
+
+        int cap_idx = 0;
+        int j1_settle_calls = 0;
+        TurboCastLambdaFrames frames([&](int n) {
+            cap_idx = n;
+            return make_water_bg_frame(n);
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = Point{640, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 640;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) {
+                return make_turbo_bobber(BobberState::Miss, Point{580, 260});
+            }
+            ++j1_settle_calls;
+            // R27：j=1 稳态 2 帧（seen_frames=1 + 16ms）保持距鱼 2px 虚线；第 3 帧（j=2 原位复核）转实线并稳住
+            if (j1_settle_calls <= 2) {
+                return make_turbo_bobber(BobberState::Miss, Point{638, 260});
+            }
+            return make_turbo_bobber(BobberState::Hit, Point{639, 260}, 0.93);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        EXPECT_TRUE(!res.clamped);
+        EXPECT_TRUE(cap_idx >= 5);
+    }
+
+    // (b) j=1 落到距鱼 2px 且全程保持虚线 -> 退出为 Cancelled，严禁误标 Clamped
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Single, 1.35 * dpi_r, dpi_r);
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B2";
+        p.target_xy = Point{640, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right0;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 640;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) return make_turbo_bobber(BobberState::Miss, Point{580, 260});
+            return make_turbo_bobber(BobberState::Miss, Point{638, 260});
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::Cancelled);
+        EXPECT_TRUE(!res.clamped);
+        EXPECT_TRUE(!res.cast_released);
+    }
+
+    // (c) 真触边饱和：j=1 顶满 drag_x1=1267 且落点距鱼 40px (15 < d_after <= 55，绕开 out_of_range)，
+    // 真实走入 j=2 的 edge_saturated 分支（step_clipped && cur_err_d > 15 && move_dist < 2）-> 必报 Clamped
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Right0, 1.00 * dpi_r, dpi_r);
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B2";
+        p.target_xy = Point{900, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right0;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 900;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        int detect_after_j1 = 0;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) {
+                return make_turbo_bobber(BobberState::Miss, Point{700, 260});
+            }
+            ++detect_after_j1;
+            // j=1 顶满右边界 drag_x1=1267 后浮漂停在 860（距鱼 40px <= 55px，不触发 out_of_range，真实进入 j=2 edge_saturated）
+            return make_turbo_bobber(BobberState::Miss, Point{860, 260});
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::Clamped);
+        EXPECT_TRUE(res.clamped);
+        EXPECT_TRUE(res.final_bobber.x == 860 && detect_after_j1 >= 2);
+    }
+}
+
+// 15B. start_red_rescue 脱红后，confirm_red / red_ring 绝不读取过期红球值误走 strong_red_exempt
+void test_turbo_cast_v4_no_stale_knob_red_exempt() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    for (bool test_confirm_red : {true, false}) {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        bool rescue_done = false;
+        int phase0_nonred_seen = 0;
+        TurboCastLambdaFrames frames([&](int n) {
+            // 让首帧落在 kCastInvalidEarlyCheckS (0.28s) 之后触发 start_red_rescue
+            if (n == 1) {
+                clock.sleep_s(0.20);
+                Image img = make_water_bg_frame(n);
+                draw_red_knob_circle(img, cast_pt, 28);
+                return img;
+            }
+            Image img = make_water_bg_frame(n);
+            // 一旦进入干撤拉回原点（最后一次 move 回到 cast_pt 附近），点亮红球让干撤快速确认
+            if (rescue_done && !backend.events.empty()) {
+                for (auto it = backend.events.rbegin(); it != backend.events.rend(); ++it) {
+                    if (it->op == "move") {
+                        if (std::hypot(static_cast<double>(it->x - cast_pt.x),
+                                       static_cast<double>(it->y - cast_pt.y)) <= 4.0) {
+                            draw_red_knob_circle(img, cast_pt, 28);
+                        }
+                        break;
+                    }
+                }
+            }
+            return img;
+        });
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A3";
+        p.target_xy = Point{520, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Left;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 520;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) {
+                return make_turbo_bobber(BobberState::None, Point{0, 0}, 0.0);
+            }
+            rescue_done = true;
+            ++phase0_nonred_seen;
+            if (test_confirm_red) {
+                // 脱红后起手实线进 confirm_and_release，确认帧突红 -> confirm_red
+                if (phase0_nonred_seen == 1) {
+                    return make_turbo_bobber(BobberState::Hit, Point{520, 260}, 0.95);
+                }
+                return make_turbo_bobber(BobberState::Red, Point{520, 260}, 0.95);
+            }
+            // 脱红后 j=0 出 Miss，j=1 拖后连红 -> red_ring
+            if (phase0_nonred_seen == 1) {
+                return make_turbo_bobber(BobberState::Miss, Point{600, 260});
+            }
+            return make_turbo_bobber(BobberState::Red, Point{520, 260}, 0.95);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::CastRejected);
+        EXPECT_TRUE(!res.cast_released);
+
+        // 核验：在 up(0) 之前必须执行了干撤回原点（cast_pt）的 move，绝非 0 拖拽直抬豁免
+        std::vector<TurboCastTouchEvent> pre_up_moves;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "up") break;
+            if (ev.op == "move") pre_up_moves.push_back(ev);
+        }
+        EXPECT_TRUE(pre_up_moves.size() >= 6u);
+        const auto& last_m = pre_up_moves.back();
+        EXPECT_TRUE(std::hypot(static_cast<double>(last_m.x - cast_pt.x),
+                               static_cast<double>(last_m.y - cast_pt.y)) <= 3.0);
+    }
+}
+
+// 15C. confirm_and_release 增益回写扣除 Phase 0 偏移 (stick_x0, stick_y0) 且拦截 <1.15*dpi_ratio 毒化样本
+void test_turbo_cast_v4_confirm_gain_offset_and_anti_poison() {
+    using namespace petit;
+    using namespace petit::six_pond;
+    const double dpi_r = test_720p_dpi_ratio();
+
+    // (a) Phase 0 经 start_red_rescue 产生非零 stick_x0 后，j=1 实线放竿须按 delta_sx = stick_x - stick_x0 算增益
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) {
+            if (n == 1) {
+                clock.sleep_s(0.20);
+                Image img = make_water_bg_frame(n);
+                draw_red_knob_circle(img, cast_pt, 28);
+                return img;
+            }
+            return make_water_bg_frame(n);
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = Point{760, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 760;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) return make_turbo_bobber(BobberState::None, Point{0, 0}, 0.0);
+            if (moves <= 3) return make_turbo_bobber(BobberState::Miss, Point{600, 260});
+            // j=1 拖完直接实线正中鱼影（cl_x = 160px）
+            return make_turbo_bobber(BobberState::Hit, Point{760, 260}, 0.94);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+
+        // 取出 Phase 0 rescue 终点（第 3 次 move）与 j=1 终点（最后一次 move）
+        std::vector<TurboCastTouchEvent> moves;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "move") moves.push_back(ev);
+        }
+        EXPECT_TRUE(moves.size() >= 5u);
+        const double sx0 = static_cast<double>(moves[2].x - cast_pt.x);
+        const double sx1 = static_cast<double>(moves.back().x - cast_pt.x);
+        const double delta_sx = sx1 - sx0;
+        EXPECT_TRUE(sx0 > 20.0 && delta_sx >= 26.0);
+        const double expected_obs_kx = 160.0 / delta_sx;
+        const double wrong_uncorrected_kx = 160.0 / sx1;
+        EXPECT_TRUE(std::abs(expected_obs_kx - wrong_uncorrected_kx) > 0.30);
+
+        const auto g_after = gains.get(SixPondFlickScene::Single, dpi_r);
+        const auto g_prior = SixPondFlickGainStore::default_gain(SixPondFlickScene::Single, dpi_r);
+        EXPECT_TRUE(g_after.samples_x == 1);
+        const double expected_blended = std::clamp(0.5 * expected_obs_kx + 0.5 * g_prior.kx,
+                                                   SixPondFlickGainStore::kMinKxBase * dpi_r,
+                                                   SixPondFlickGainStore::kMaxGain);
+        EXPECT_TRUE(std::abs(g_after.kx - expected_blended) < 0.03);
+    }
+
+    // (b) confirm_and_release 遇异常低闭合增益 (< 1.15 * dpi_ratio) 必须拒收防毒化
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        // 预先标记 y 已标定以进入 Warm (scale_x=0.90)，聚焦验证 confirm_and_release 对低 obs_kx (<1.15*dpi_r) 的防毒化拦截
+        (void)gains.observe_y(SixPondFlickScene::Single, -50.0, 0.90 * dpi_r, dpi_r);
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = Point{760, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 760;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) return make_turbo_bobber(BobberState::Miss, Point{696, 260});
+            // j=1 拖出 ~39px 后仅闭合 43px（obs_kx ≈ 1.106*dpi_r < 1.15*dpi_r），落入鱼中心 21px 实线直放但不污染 kx 存储
+            return make_turbo_bobber(BobberState::Hit, Point{739, 260}, 0.88);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(gains.get(SixPondFlickScene::Single, dpi_r).samples_x == 0);
+    }
+}
+
+// 15D. cancel_flick_cast 移除西南角默认点且不再盲拖北角入水
+void test_turbo_cast_v4_cancel_no_southwest_and_no_blind_north() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    // 构造典型双池水掩膜（中上部 y∈[32..106] 为水，南侧步道为干）
+    Image dbl_small(320, 180, PixelFormat::Gray8, 0u);
+    for (int y = 32; y < 106; ++y) {
+        for (int x = 35; x < 142; ++x) dbl_small.row(y)[x] = 255u;
+        for (int x = 158; x < 285; ++x) dbl_small.row(y)[x] = 255u;
+    }
+    const Image cancel_mask = build_six_pond_cancel_mask_small(dbl_small.view(), 1, 0.0);
+
+    for (bool with_mask : {false, true}) {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B2";
+        p.target_xy = Point{560, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right0;
+        p.max_judgements = 2;
+        if (with_mask) {
+            p.cancel_mask_small = cancel_mask.view();
+        }
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 560;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        int move_count_before_cancel = 0;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int cur_moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++cur_moves;
+            }
+            move_count_before_cancel = cur_moves;
+            return make_turbo_bobber(BobberState::Miss, Point{660, 280});
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::Cancelled);
+        EXPECT_TRUE(!res.cast_released);
+
+        std::vector<TurboCastTouchEvent> cancel_moves;
+        int seen_moves = 0;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "up") break;
+            if (ev.op == "move") {
+                ++seen_moves;
+                if (seen_moves > move_count_before_cancel) {
+                    cancel_moves.push_back(ev);
+                }
+            }
+        }
+        EXPECT_TRUE(cancel_moves.size() >= 5u);
+        bool hit_south = false;
+        bool hit_south_east = false;
+        bool hit_east = false;
+        bool hit_origin = false;
+        for (const auto& ev : cancel_moves) {
+            // 无掩膜默认/兜底路径严禁西南角默认点（cast_pt.x - 300）；无论有无掩膜均严禁盲拖北角（drag_y0 = 100）
+            if (!with_mask) {
+                EXPECT_TRUE(ev.x > cast_pt.x - 140);
+            }
+            EXPECT_TRUE(ev.y > 180);
+            if (std::abs(ev.x - cast_pt.x) <= 60 && ev.y >= 700) hit_south = true;
+            if (ev.x >= 1260 && ev.y >= 700) hit_south_east = true;
+            if (ev.x >= 1260 && std::abs(ev.y - cast_pt.y) <= 4) hit_east = true;
+            if (std::abs(ev.x - cast_pt.x) <= 4 && std::abs(ev.y - cast_pt.y) <= 4) hit_origin = true;
+        }
+        EXPECT_TRUE(hit_south);
+        EXPECT_TRUE(hit_south_east);
+        // R35：双池严禁走 east_pt（会横向拖入邻池湿撤）且起手在水中 (!already_invalid) 严禁拖回 origin_pt
+        EXPECT_TRUE(!hit_east);
+        EXPECT_TRUE(!hit_origin);
+    }
+}
+
+// 15E. R27 恢复 R8 confirm_and_release（6ms + drift2 <= 12.0 严控漂移）与 near_elevated_south_wall 的 mode_cold
+void test_turbo_cast_v4_real_two_frame_confirm() {
+    using namespace petit;
+    using namespace petit::six_pond;
+    const double dpi_r = test_720p_dpi_ratio();
+
+    // (a) drift2 > 12.0 拦截：pass=0 (+6ms) 发生 18px 漂移（>12px）必触发 pass=1 复核；若 pass=1 掉 Miss 则阻断放竿
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        std::vector<double> cap_times;
+        TurboCastLambdaFrames frames([&](int n) {
+            cap_times.push_back(clock.now_s());
+            return make_water_bg_frame(n);
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = Point{640, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 640;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        int calls = 0;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            ++calls;
+            if (calls == 1) return make_turbo_bobber(BobberState::Hit, Point{640, 260}, 0.92);
+            // pass=0 高速飞掠 28px（> 24.0）触发 pass=1 复核，随后掉虚线拒放
+            if (calls == 2) return make_turbo_bobber(BobberState::Hit, Point{668, 260}, 0.92);
+            return make_turbo_bobber(BobberState::Miss, Point{675, 260});
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(!res.cast_released);
+        EXPECT_TRUE(res.status == AimCastStatus::Cancelled);
+        EXPECT_TRUE(cap_times.size() >= 3u);
+        // 核验方案 A 物理稳态确认节奏：pass=0 约 28ms，pass=1 约 22ms，彻底防飞掠误放空竿
+        EXPECT_TRUE((cap_times[1] - cap_times[0]) >= 0.027 && (cap_times[1] - cap_times[0]) < 0.045);
+        EXPECT_TRUE((cap_times[2] - cap_times[1]) >= 0.021 && (cap_times[2] - cap_times[1]) < 0.040);
+    }
+
+    // (a2) R29 回归：pass=1 即使仍为 Hit 实线，只要 drift2 仍 > 12.0（高速飞掠）也必须拒放，绝不无条件放竿（修 R28 L10361/L16664）
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B2";
+        p.target_xy = Point{640, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right37;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 640;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        int calls = 0;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            ++calls;
+            // 帧 1 (640) -> pass=0 (668, +28px > 24) -> pass=1 (692, +24px > 20 仍高速飞掠!) 必须拒放，进 j=1 停稳后才放竿
+            if (calls == 1) return make_turbo_bobber(BobberState::Hit, Point{640, 260}, 0.92);
+            if (calls == 2) return make_turbo_bobber(BobberState::Hit, Point{668, 260}, 0.92);
+            if (calls == 3) return make_turbo_bobber(BobberState::Hit, Point{692, 260}, 0.92);
+            return make_turbo_bobber(BobberState::Hit, Point{640, 260}, 0.93);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        int move_count = 0;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "move") ++move_count;
+        }
+        // pass=1 拒放后必执行 j=1 拖拽修正，而非在 (676,260) 0 步直接放空竿
+        EXPECT_TRUE(move_count >= 1);
+        EXPECT_TRUE(res.final_bobber.x == 640 && res.final_bobber.y == 260);
+    }
+
+    // (b) 稳定实线（drift2 <= 12.0）在 R8 6ms 确认窗内 2 帧极速放竿
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        std::vector<double> cap_times;
+        TurboCastLambdaFrames frames([&](int n) {
+            cap_times.push_back(clock.now_s());
+            return make_water_bg_frame(n);
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = Point{640, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 640;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        int calls = 0;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            ++calls;
+            if (calls == 1) return make_turbo_bobber(BobberState::Hit, Point{640, 260}, 0.95);
+            return make_turbo_bobber(BobberState::Hit, Point{646, 260}, 0.95); // drift2 = 6px <= 12px
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        EXPECT_TRUE(cap_times.size() == 2u);
+        EXPECT_TRUE((cap_times[1] - cap_times[0]) >= 0.027 && (cap_times[1] - cap_times[0]) < 0.045);
+    }
+
+    // (c) R28 修复 A3 0/19（已标定 near_elevated_south_wall=true 走 Warm；未标定近鱼 <=42px 不被 SDF 反向推飞）
+    //     + j=0 起手直放确认帧严格按 solid_zero_d=48px 拦截 54px 空竿（修 R27 L14150）
+    {
+        auto measure_j1_stick_dx = [&](bool calibrated, bool near_wall) -> double {
+            FakeClock clock;
+            TurboCastRecordingTouch backend;
+            backend.clock = &clock;
+            TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+            CoordMapper mapper(1280, 720);
+            const Point cast_pt = mapper.cast_stick_center();
+            FakeHudProbe hud;
+            VisionBundle vision;
+            SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+            cfg.use_onnx = false;
+            internal::SixPondAiModels ai{};
+            FishingFunnel funnel;
+            SixPondFlickGainStore gains;
+            if (calibrated) {
+                (void)gains.observe_x(SixPondFlickScene::Left, 1.40 * dpi_r, dpi_r);
+            }
+            std::uint64_t fseq = 0;
+
+            TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+            TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &touch;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.vision = &vision;
+
+            internal::SixPondTurboCastParams p{};
+            p.ctx = &ctx;
+            p.cfg = &cfg;
+            p.ai = &ai;
+            p.funnel = &funnel;
+            p.flick_gains = &gains;
+            p.frame_seq = &fseq;
+            p.pond_id = "A3";
+            p.target_xy = Point{380, 260};
+            p.feet_pt = Point{640, 450};
+            p.scene = SixPondFlickScene::Left;
+            p.near_elevated_south_wall = near_wall;
+            p.max_judgements = 2;
+            p.live_fish_detect_fn = [](const ImageView&) {
+                FishShadow f{};
+                f.cx = 380;
+                f.cy = 260;
+                f.score = 0.90;
+                return std::vector<FishShadow>{f};
+            };
+            p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+                int moves = 0;
+                for (const auto& ev : backend.events) {
+                    if (ev.op == "move") ++moves;
+                }
+                if (moves == 0) return make_turbo_bobber(BobberState::Miss, Point{580, 260});
+                return make_turbo_bobber(BobberState::Hit, Point{380, 260}, 0.94);
+            };
+
+            const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+            EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+            double last_dx = 0.0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "up") break;
+                if (ev.op == "move") last_dx = std::abs(static_cast<double>(ev.x - cast_pt.x));
+            }
+            return last_dx;
+        };
+
+        const double cal_wall_dx = measure_j1_stick_dx(/*calibrated=*/true, /*near_wall=*/true);
+        const double cal_open_dx = measure_j1_stick_dx(/*calibrated=*/true, /*near_wall=*/false);
+        const double cold_uncal_dx = measure_j1_stick_dx(/*calibrated=*/false, /*near_wall=*/true);
+        EXPECT_TRUE(std::abs(cal_wall_dx - cal_open_dx) < 1.0);
+        EXPECT_TRUE(cold_uncal_dx < cal_wall_dx * 0.86);
+
+        // (c2) 未标定 Cold 遇近鱼 (24px) 且紧贴南壁 SDF：严禁向北反向推飞 56px，必须向鱼影方向靠近
+        {
+            FakeClock clock;
+            TurboCastRecordingTouch backend;
+            backend.clock = &clock;
+            TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+            CoordMapper mapper(1280, 720);
+            const Point cast_pt = mapper.cast_stick_center();
+            FakeHudProbe hud;
+            VisionBundle vision;
+            SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+            cfg.use_onnx = false;
+            internal::SixPondAiModels ai{};
+            FishingFunnel funnel;
+            SixPondFlickGainStore gains;
+            std::uint64_t fseq = 0;
+
+            Image mask(320, 180, PixelFormat::Gray8, 0u);
+            for (int y = 25; y <= 86; ++y) {
+                for (int x = 60; x <= 140; ++x) {
+                    mask.row(y)[x] = 255u;
+                }
+            }
+            const SixPondWaterSdf sdf = compute_water_sdf_small(mask.view());
+
+            TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+            TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &touch;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.vision = &vision;
+
+            internal::SixPondTurboCastParams p{};
+            p.ctx = &ctx;
+            p.cfg = &cfg;
+            p.ai = &ai;
+            p.funnel = &funnel;
+            p.flick_gains = &gains;
+            p.frame_seq = &fseq;
+            p.active_sdf = &sdf;
+            p.pond_id = "A3";
+            p.target_xy = Point{400, 328};
+            p.feet_pt = Point{640, 450};
+            p.scene = SixPondFlickScene::Left;
+            p.near_elevated_south_wall = true;
+            p.max_judgements = 2;
+            p.live_fish_detect_fn = [](const ImageView&) {
+                FishShadow f{};
+                f.cx = 400;
+                f.cy = 328;
+                f.score = 0.90;
+                return std::vector<FishShadow>{f};
+            };
+            p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+                int moves = 0;
+                for (const auto& ev : backend.events) {
+                    if (ev.op == "move") ++moves;
+                }
+                if (moves == 0) return make_turbo_bobber(BobberState::Miss, Point{400, 304});
+                return make_turbo_bobber(BobberState::Hit, Point{400, 328}, 0.92);
+            };
+            const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+            EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+            int first_move_dy = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") {
+                    first_move_dy = ev.y - cast_pt.y;
+                    break;
+                }
+            }
+            EXPECT_TRUE(first_move_dy > 0);
+        }
+
+        // (c3) j=0 起手直放确认帧：偏离鱼影 54px (> solid_zero_d=48px) 必须拒放并进 j=1 修正（修 R27 L14150）
+        {
+            FakeClock clock;
+            TurboCastRecordingTouch backend;
+            backend.clock = &clock;
+            TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+            CoordMapper mapper(1280, 720);
+            FakeHudProbe hud;
+            VisionBundle vision;
+            SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+            cfg.use_onnx = false;
+            internal::SixPondAiModels ai{};
+            FishingFunnel funnel;
+            SixPondFlickGainStore gains;
+            std::uint64_t fseq = 0;
+
+            TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+            TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &touch;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.vision = &vision;
+
+            int bob_calls = 0;
+            internal::SixPondTurboCastParams p{};
+            p.ctx = &ctx;
+            p.cfg = &cfg;
+            p.ai = &ai;
+            p.funnel = &funnel;
+            p.flick_gains = &gains;
+            p.frame_seq = &fseq;
+            p.pond_id = "A2";
+            p.target_xy = Point{640, 260};
+            p.feet_pt = Point{640, 450};
+            p.scene = SixPondFlickScene::Right37;
+            p.max_judgements = 2;
+            p.live_fish_detect_fn = [](const ImageView&) {
+                FishShadow f{};
+                f.cx = 640;
+                f.cy = 260;
+                f.score = 0.90;
+                return std::vector<FishShadow>{f};
+            };
+            p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+                ++bob_calls;
+                if (bob_calls == 1) return make_turbo_bobber(BobberState::Hit, Point{598, 260}, 0.85);
+                if (bob_calls == 2) return make_turbo_bobber(BobberState::Hit, Point{586, 260}, 0.85);
+                return make_turbo_bobber(BobberState::Hit, Point{640, 260}, 0.93);
+            };
+            const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+            EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+            int move_count = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++move_count;
+            }
+            EXPECT_TRUE(move_count >= 1);
+            EXPECT_TRUE(res.final_bobber.x == 640 && res.final_bobber.y == 260);
+        }
+    }
+}
+
+// 15F. v_reloc 锚定原鱼不被邻鱼劫持 + Phase 0 近鱼 Miss->Solid 零步直抛
+void test_turbo_cast_v4_vreloc_guard_and_zero_step_hit() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    // (a) 掠过邻鱼（Miss 态距邻鱼 20px、距原鱼 140px）绝不切换锁定到邻鱼
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B2";
+        p.target_xy = Point{520, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right0;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow fa{};
+            fa.cx = 520;
+            fa.cy = 260;
+            fa.score = 0.90;
+            FishShadow fb{};
+            fb.cx = 680;
+            fb.cy = 260;
+            fb.score = 0.92;
+            return std::vector<FishShadow>{fa, fb};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) return make_turbo_bobber(BobberState::Miss, Point{580, 260});
+            // j=1 过冲掠过邻鱼 fb(680,260)，仍为 Miss 态
+            return make_turbo_bobber(BobberState::Miss, Point{660, 260});
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::Cancelled);
+        EXPECT_TRUE(res.final_fish.x == 520 && res.final_fish.y == 260);
+    }
+
+    // (b) Phase 0 起手即实线 -> 0 次 move 零步直抛；同时验证末步 j == max_judgements && d_now <= 24px 补看 1 次 24ms 救回近靶转实线
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = Point{640, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 640;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            return make_turbo_bobber(BobberState::Hit, Point{636, 260}, 0.93);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        int move_cnt = 0;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "move") ++move_cnt;
+        }
+        EXPECT_TRUE(move_cnt == 0);
+    }
+
+    {
+        // j == max_judgements (max_judgements=1) 落到距鱼 10px 虚线 -> 24ms 补看 1 帧转实线直接命中（防 fin_d=5 丢鱼）
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = Point{640, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.max_judgements = 1;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 640;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        int post_move_calls = 0;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) return make_turbo_bobber(BobberState::Miss, Point{600, 260});
+            ++post_move_calls;
+            if (post_move_calls == 1) return make_turbo_bobber(BobberState::Miss, Point{630, 260});
+            return make_turbo_bobber(BobberState::Hit, Point{634, 260}, 0.93);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        EXPECT_TRUE(post_move_calls >= 3);
+    }
+}
+
+// 15G. R27 恢复 R8 dragged_red 1×58ms 复核：脱红直抛 + 仍红 235ms 原地秒干撤 + rf>=1 延迟首红复核 + 干撤截帧失败收敛
+void test_turbo_cast_v4_cross_divider_dragged_red_recheck_and_safe_cancel() {
+    using namespace petit;
+    using namespace petit::six_pond;
+    const double dpi_r = test_720p_dpi_ratio();
+
+    // (a) 首帧瞬红，1×58ms 复核脱红回水实线 -> HitCast
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Left, 1.40 * dpi_r, dpi_r);
+        std::uint64_t fseq = 0;
+
+        int post_move_caps = 0;
+        double red_ts = 0.0;
+        double recheck_ts = 0.0;
+        TurboCastLambdaFrames frames([&](int n) {
+            Image img = make_water_bg_frame(n);
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves > 0) {
+                ++post_move_caps;
+                if (post_move_caps == 1) {
+                    red_ts = clock.now_s();
+                    draw_red_knob_circle(img, cast_pt, 26); // 首帧瞬红
+                } else if (post_move_caps == 2) {
+                    recheck_ts = clock.now_s(); // +58ms 复核已脱红回水
+                }
+            }
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B3";
+        p.target_xy = Point{380, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Left;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 380;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) return make_turbo_bobber(BobberState::Miss, Point{640, 260});
+            return make_turbo_bobber(BobberState::Hit, Point{380, 260}, 0.94);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        EXPECT_TRUE((recheck_ts - red_ts) >= 0.057 && (recheck_ts - red_ts) < 0.065);
+    }
+
+    // (b) 1×58ms 复核仍红（kr2 >= 280px）：恢复 R8 秒干撤，直接走 strong_red_exempt 原地抬手（0 次多余拖撤）
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Left, 1.40 * dpi_r, dpi_r);
+        std::uint64_t fseq = 0;
+
+        int post_move_caps = 0;
+        int j1_moves = 0;
+        TurboCastLambdaFrames frames([&](int n) {
+            Image img = make_water_bg_frame(n);
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves > 0) {
+                ++post_move_caps;
+                if (post_move_caps == 1) {
+                    j1_moves = moves;
+                    draw_red_knob_circle(img, cast_pt, 28); // 初帧强红
+                } else if (post_move_caps == 2) {
+                    draw_red_knob_circle(img, cast_pt, 18); // +58ms 复核仍红 (~1017px >= 280px)
+                }
+            }
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B3";
+        p.target_xy = Point{380, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Left;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 380;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            return make_turbo_bobber(BobberState::Miss, Point{640, 260});
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::CastRejected);
+        EXPECT_TRUE(!res.cast_released);
+        EXPECT_TRUE(res.invalid_knob_early_abort);
+
+        // 核验：复核仍红直接走 R8 原地秒干撤（j1_moves 之后 0 次额外拖拽）
+        int cancel_moves = 0;
+        int seen_moves = 0;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "up") break;
+            if (ev.op == "move") {
+                ++seen_moves;
+                if (seen_moves > j1_moves) ++cancel_moves;
+            }
+        }
+        EXPECT_TRUE(cancel_moves == 0);
+    }
+
+    // (c) 瞬红延迟至 rf>=1 才首次出现（rf=0 丢圈无红，rf=1 首现瞬红）仍须执行 1×58ms 复核，脱红后直抛命中
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Left, 1.40 * dpi_r, dpi_r);
+        std::uint64_t fseq = 0;
+
+        int post_move_caps = 0;
+        TurboCastLambdaFrames frames([&](int n) {
+            Image img = make_water_bg_frame(n);
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves > 0) {
+                ++post_move_caps;
+                // post_move_caps==1 (rf=0) 无红球；post_move_caps==2 (rf=1) 亮红；3 (+58ms) 脱红
+                if (post_move_caps == 2) {
+                    draw_red_knob_circle(img, cast_pt, 26);
+                }
+            }
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B3";
+        p.target_xy = Point{380, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Left;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 380;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) return make_turbo_bobber(BobberState::Miss, Point{640, 260});
+            if (post_move_caps == 1) return make_turbo_bobber(BobberState::None, Point{0, 0}, 0.0);
+            return make_turbo_bobber(BobberState::Hit, Point{380, 260}, 0.94);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        EXPECT_TRUE(post_move_caps >= 4);
+    }
+
+    // (d) cancel_flick_cast 干撤轮询期间发生截帧失败：必须立即停止兜底盲拖，并收敛返回 CaptureFailed
+    {
+        class FailOnCancelFrames final : public IFrameSource {
+        public:
+            std::function<bool()> should_fail;
+            int captures = 0;
+            Result<Image> capture() override {
+                ++captures;
+                if (should_fail && should_fail()) {
+                    return Result<Image>::failure("surface_lost");
+                }
+                return Result<Image>::success(make_water_bg_frame(captures));
+            }
+        } frames;
+
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        int moves_at_last_detect = 0;
+        frames.should_fail = [&]() {
+            // 仅当进入 cancel_flick_cast 拖抵正南 (y >= 700) 后触发截帧断链，精确覆盖干撤轮询内部截帧失败收敛路径。
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move" && ev.y >= 700) return true;
+            }
+            return false;
+        };
+
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B2";
+        p.target_xy = Point{560, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right0;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 560;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int cur_moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++cur_moves;
+            }
+            moves_at_last_detect = cur_moves;
+            return make_turbo_bobber(BobberState::Miss, Point{660, 280});
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::CaptureFailed);
+        EXPECT_TRUE(!res.cast_released);
+        EXPECT_TRUE(touch.active_count() == 0);
+        // 截帧断链后仅应执行首轮 3 段干撤移动，绝不进入兜底盲拖（<= 3 moves after moves_at_last_detect）
+        int cancel_moves = 0;
+        int seen_moves = 0;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "up") break;
+            if (ev.op == "move") {
+                ++seen_moves;
+                if (seen_moves > moves_at_last_detect) ++cancel_moves;
+            }
+        }
+        EXPECT_TRUE(cancel_moves == 3);
+    }
+}
+
+// 15H. R21 隐性湿撤护栏 + 连续 2 帧红球干撤确认回归单测
+void test_turbo_cast_v4_r21_wet_guard_and_two_frame_red_cancel() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    // (a) !red_confirmed && stick_displaced 时，up(0) 后 150ms 内瞬时 is_idle_hud=true 绝不误放行，须满 0.85s 自动收竿
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        class TransientIdleHudProbe final : public IHudProbe {
+        public:
+            FakeClock* clock = nullptr;
+            TurboCastRecordingTouch* backend = nullptr;
+
+            bool is_idle_hud(const ImageView&, const CoordMapper&) override {
+                double up_ts = -1.0;
+                bool post_up_retract_tapped = false;
+                for (const auto& ev : backend->events) {
+                    if (ev.op == "up" && up_ts < 0.0) {
+                        up_ts = ev.ts;
+                    } else if (up_ts >= 0.0 && (ev.op == "click" || ev.op == "down")) {
+                        post_up_retract_tapped = true;
+                    }
+                }
+                if (up_ts < 0.0) return false;
+                if (post_up_retract_tapped) return true;
+                // 模拟起竿飞行初期 <=160ms 仍短暂呈现 idle HUD，随后落水切入持竿等待态 (idle=false)
+                return (clock->now_s() - up_ts) <= 0.16;
+            }
+            bool is_rod_equipped(const ImageView&, const CoordMapper&) override { return true; }
+        } hud;
+        hud.clock = &clock;
+        hud.backend = &backend;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B2";
+        p.target_xy = Point{560, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right0;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 560;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            return make_turbo_bobber(BobberState::Miss, Point{660, 280});
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::Cancelled);
+        EXPECT_TRUE(!res.cast_released);
+
+        double up_ts = -1.0;
+        double first_retract_ts = -1.0;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "up" && up_ts < 0.0) {
+                up_ts = ev.ts;
+            } else if (up_ts >= 0.0 && first_retract_ts < 0.0 && (ev.op == "click" || ev.op == "down")) {
+                first_retract_ts = ev.ts;
+            }
+        }
+        EXPECT_TRUE(up_ts > 0.0);
+        EXPECT_TRUE(first_retract_ts > 0.0);
+        EXPECT_TRUE((first_retract_ts - up_ts) >= 0.84);
+    }
+
+    // (b) Phase 1 干撤红球确认要求连续 2 帧强红 (>=320px, 6×24ms)：单帧瞬红弹跳不误抬，连续 2 帧即收且不外溢至兜底
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        int south_poll_caps = 0;
+        int polls_seen_before_up = 0;
+        double poll1_ts = 0.0;
+        double poll2_ts = 0.0;
+        TurboCastLambdaFrames frames([&](int n) {
+            Image img = make_water_bg_frame(n);
+            bool in_south_cancel = false;
+            bool lifted = false;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move" && ev.y >= 700) in_south_cancel = true;
+                if (ev.op == "up") lifted = true;
+            }
+            if (in_south_cancel && !lifted) {
+                ++south_poll_caps;
+                polls_seen_before_up = south_poll_caps;
+                if (south_poll_caps == 1) {
+                    poll1_ts = clock.now_s();
+                    draw_red_knob_circle(img, cast_pt, 28); // 第 1 帧单帧瞬红弹跳，不得误抬
+                } else if (south_poll_caps == 2) {
+                    poll2_ts = clock.now_s(); // 第 2 帧掉红清零连帧计数
+                } else if (south_poll_caps == 3 || south_poll_caps == 4) {
+                    draw_red_knob_circle(img, cast_pt, 28); // 第 3/4 帧连续 2 帧强红确认干撤
+                }
+            }
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A2";
+        p.target_xy = Point{560, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right0;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 560;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            return make_turbo_bobber(BobberState::Miss, Point{660, 280});
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::Cancelled);
+        EXPECT_TRUE(!res.cast_released);
+        // 核验：在 poll 4（连续第 2 帧强红）才抬手，间隔 ~24ms，绝不外溢至东南兜底
+        EXPECT_TRUE(polls_seen_before_up == 4);
+        EXPECT_TRUE((poll2_ts - poll1_ts) >= 0.023 && (poll2_ts - poll1_ts) < 0.027);
+        bool touched_south_east = false;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "up") break;
+            if (ev.op == "move" && ev.x >= 1260 && ev.y >= 700) touched_south_east = true;
+        }
+        EXPECT_TRUE(!touched_south_east);
+    }
+}
+
+// 15I. R24 单池 B1 干撤防跨 70px 窄步道掉入背后对向水池：必须拖向东/东南干庭院且绝不拖向正南
+void test_turbo_cast_v4_r24_single_pool_b1_cancel_avoids_south_back_pond() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    // 构造真实 B1 拓扑掩膜：
+    // - 上方 B1 水池 y_720 ∈ [120..352] (y_s ∈ [30..88])，x_720 ∈ [100..640] (x_s ∈ [25..160])
+    // - 70px 窄南步道 y_720 ∈ [352..424] (y_s ∈ [88..106]) 全干 (0)
+    // - 背后对向水池 y_720 ∈ [424..660] (y_s ∈ [106..165])，x_720 ∈ [100..640] (x_s ∈ [25..160]) 全水 (255)
+    // - 东侧大片干庭院 x_720 >= 660 (x_s >= 165) 全干 (0)
+    Image b1_mask(320, 180, PixelFormat::Gray8, 0u);
+    for (int y = 30; y < 88; ++y) {
+        for (int x = 25; x < 160; ++x) b1_mask.row(y)[x] = 255u;
+    }
+    for (int y = 106; y < 165; ++y) {
+        for (int x = 25; x < 160; ++x) b1_mask.row(y)[x] = 255u;
+    }
+
+    FakeClock clock;
+    TurboCastRecordingTouch backend;
+    backend.clock = &clock;
+    TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    FakeHudProbe hud;
+    VisionBundle vision;
+    SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+    cfg.use_onnx = false;
+    internal::SixPondAiModels ai{};
+    FishingFunnel funnel;
+    SixPondFlickGainStore gains;
+    std::uint64_t fseq = 0;
+
+    TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vision;
+
+    internal::SixPondTurboCastParams p{};
+    p.ctx = &ctx;
+    p.cfg = &cfg;
+    p.ai = &ai;
+    p.funnel = &funnel;
+    p.flick_gains = &gains;
+    p.frame_seq = &fseq;
+    p.pond_id = "B1";
+    p.target_xy = Point{380, 260};
+    p.feet_pt = Point{640, 450};
+    p.scene = SixPondFlickScene::Single;
+    p.cancel_mask_small = b1_mask.view();
+    p.max_judgements = 2;
+    p.live_fish_detect_fn = [](const ImageView&) {
+        FishShadow f{};
+        f.cx = 380;
+        f.cy = 260;
+        f.score = 0.90;
+        return std::vector<FishShadow>{f};
+    };
+    int moves_before_cancel = 0;
+    p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+        int cur_moves = 0;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "move") ++cur_moves;
+        }
+        moves_before_cancel = cur_moves;
+        return make_turbo_bobber(BobberState::Miss, Point{480, 300});
+    };
+
+    const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+    EXPECT_TRUE(res.status == AimCastStatus::Cancelled);
+    EXPECT_TRUE(!res.cast_released);
+
+    std::vector<TurboCastTouchEvent> cancel_moves;
+    int seen_moves = 0;
+    for (const auto& ev : backend.events) {
+        if (ev.op == "up") break;
+        if (ev.op == "move") {
+            ++seen_moves;
+            if (seen_moves > moves_before_cancel) cancel_moves.push_back(ev);
+        }
+    }
+    EXPECT_TRUE(cancel_moves.size() >= 3u);
+    bool went_east_or_se = false;
+    bool went_straight_south = false;
+    for (const auto& ev : cancel_moves) {
+        if (ev.x > cast_pt.x + 40) went_east_or_se = true;
+        if (std::abs(ev.x - cast_pt.x) <= 10 && ev.y >= 700) went_straight_south = true;
+    }
+    EXPECT_TRUE(went_east_or_se);
+    EXPECT_TRUE(!went_straight_south);
+}
+
+// 15J. R26：只要 start_red_rescue_tried 执行过位移，无论红球是否衰减均严禁原地 strong_red_exempt，
+// 必须执行完整干撤流程回拖确认再抬手（杜绝 R25 的 7 次 2.6s 湿抛）。
+void test_turbo_cast_v4_r24_start_red_rescue_solid_exempt_vs_decay_drag() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    // (a) 挽救满 >=110ms 且红球维持 r=28 未衰减 (~2463px) -> 同样严禁原地豁免，必须走完整干撤回拖至原点附近
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) {
+            if (n == 1) clock.sleep_s(0.20); // 越过 kCastInvalidEarlyCheckS (0.28s)
+            Image img = make_water_bg_frame(n);
+            draw_red_knob_circle(img, cast_pt, 28);
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A3";
+        p.target_xy = Point{420, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Left;
+        p.max_judgements = 2;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            return make_turbo_bobber(BobberState::None, Point{0, 0}, 0.0);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::CastRejected);
+        EXPECT_TRUE(res.invalid_knob_early_abort);
+        std::vector<TurboCastTouchEvent> pre_up_moves;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "up") break;
+            if (ev.op == "move") pre_up_moves.push_back(ev);
+        }
+        // 3 次 rescue move + 至少 3 次完整干撤回拖（严禁 pre_up_moves == 3 原地秒放）
+        EXPECT_TRUE(pre_up_moves.size() >= 6u);
+        EXPECT_TRUE(std::hypot(static_cast<double>(pre_up_moves.back().x - cast_pt.x),
+                               static_cast<double>(pre_up_moves.back().y - cast_pt.y)) <= 3.0);
+    }
+
+    // (b) 挽救后红球明显衰减（r=28 -> r=15, < 0.85x）-> 禁原地豁免，必须拖回原点确认连续 2 帧红球再抬手
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) {
+            if (n == 1) clock.sleep_s(0.20);
+            Image img = make_water_bg_frame(n);
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) {
+                draw_red_knob_circle(img, cast_pt, 28); // 初帧强红 (~2463px)
+            } else if (moves <= 3) {
+                draw_red_knob_circle(img, cast_pt, 15); // 挽救后红球衰减至 ~706px (<0.85x)
+            } else {
+                draw_red_knob_circle(img, cast_pt, 28); // 干撤回原点后稳定强红
+            }
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A3";
+        p.target_xy = Point{420, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Left;
+        p.max_judgements = 2;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            return make_turbo_bobber(BobberState::None, Point{0, 0}, 0.0);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::CastRejected);
+        EXPECT_TRUE(res.invalid_knob_early_abort);
+        std::vector<TurboCastTouchEvent> pre_up_moves;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "up") break;
+            if (ev.op == "move") pre_up_moves.push_back(ev);
+        }
+        EXPECT_TRUE(pre_up_moves.size() >= 6u);
+        EXPECT_TRUE(std::hypot(static_cast<double>(pre_up_moves.back().x - cast_pt.x),
+                               static_cast<double>(pre_up_moves.back().y - cast_pt.y)) <= 3.0);
+    }
+}
+
+// 15K. R25：Phase 0 等圈超时放宽至 1.15s，CPU/网络抖动导致 ~1.02s 才出白圈时仍能命中释放而非 no_reticle_spawn；
+// 超出 1.15s 仍无圈时安全取消返回 Cancelled。
+void test_turbo_cast_v4_r25_phase0_jitter_window() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    // (a) 模拟高延迟底盘：按下后 1.00s 才出现命中白圈（已越过旧 0.95s 但 <1.15s）-> 正常双帧确认放竿
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        int cap_calls = 0;
+        double first_hit_elapsed_s = 0.0;
+        TurboCastLambdaFrames frames([&](int n) {
+            ++cap_calls;
+            if (first_hit_elapsed_s <= 0.0) {
+                clock.sleep_s(0.080);
+            }
+            return make_water_bg_frame(n);
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B2";
+        p.target_xy = Point{740, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right37;
+        p.max_judgements = 2;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            const double down_t = backend.events.empty() ? 0.0 : backend.events.front().ts;
+            const double elapsed = clock.now_s() - down_t;
+            if (elapsed < 0.99) {
+                return make_turbo_bobber(BobberState::None, Point{0, 0}, 0.0);
+            }
+            if (first_hit_elapsed_s <= 0.0) {
+                first_hit_elapsed_s = elapsed;
+            }
+            return make_turbo_bobber(BobberState::Hit, Point{740, 260}, 0.96);
+        };
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 740;
+            f.cy = 260;
+            f.score = 0.92;
+            return std::vector<FishShadow>{f};
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released);
+        EXPECT_TRUE(first_hit_elapsed_s > 0.95 && first_hit_elapsed_s < 1.15);
+    }
+
+    // (b) 始终无白圈 -> 超过 1.15s 后安全取消，不死循环
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) {
+            clock.sleep_s(0.080);
+            return make_water_bg_frame(n);
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B2";
+        p.target_xy = Point{740, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right37;
+        p.max_judgements = 2;
+        p.bobber_detect_fn = [](const ImageView&, std::optional<Point>) {
+            return make_turbo_bobber(BobberState::None, Point{0, 0}, 0.0);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::Cancelled);
+        EXPECT_TRUE(!res.cast_released);
+        const double down_t = backend.events.empty() ? 0.0 : backend.events.front().ts;
+        EXPECT_TRUE((clock.now_s() - down_t) >= 1.15);
+    }
+}
+
+// 16A. Phase 1 Dry-SDF 全局最优干撤引擎：
+// (a) A1/B1 70px 窄南步道 + 背后水池 + 东侧 500px 灰砖大庭院 -> 自动选出纯东高余量干地并淘汰正南/东南；
+// (b) 双池拓扑 -> 自动选出南向干庭院并淘汰上侧双池水面。
+void test_phase1_dry_sdf_cancel_planner() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    const int drag_x0 = 12;
+    const int drag_y0 = 100;
+    const int drag_x1 = 1267;
+    const int drag_y1 = 707;
+    const SixPondFlickGain single_gain = SixPondFlickGainStore::default_gain(SixPondFlickScene::Single, 1.0);
+    const SixPondFlickGain dbl_gain = SixPondFlickGainStore::default_gain(SixPondFlickScene::Right0, 1.0);
+
+    // (a) A1/B1 地形：上池 y∈[120..352], 窄南步道 y∈[352..424], 背后绿池 y∈[424..660], x∈[100..640]；东侧 x>=640 为大片灰砖干庭院
+    {
+        Image a1_mask(320, 180, PixelFormat::Gray8, 0u);
+        for (int y = 30; y < 88; ++y) {
+            for (int x = 25; x < 160; ++x) a1_mask.row(y)[x] = 255u;
+        }
+        // 背后对向水池在南侧横向延伸至 x=940 (x_s=235)，还原 R29 A1 真实地形（正南与东南均入水，仅纯东灰砖大庭院全干）
+        for (int y = 106; y < 165; ++y) {
+            for (int x = 25; x < 235; ++x) a1_mask.row(y)[x] = 255u;
+        }
+        const SixPondWaterSdf dry_sdf = compute_dry_sdf_small(a1_mask.view());
+        EXPECT_TRUE(dry_sdf.valid());
+        EXPECT_TRUE(dry_sdf.dist_720(400.0, 500.0) == 0.0);  // 背后水池距离为 0
+        EXPECT_TRUE(dry_sdf.dist_720(960.0, 680.0) == 0.0);  // 底部 HUD 区距离为 0
+        EXPECT_TRUE(dry_sdf.dist_720(400.0, 388.0) < 42.0);  // 70px 窄步道最大余量受限
+        EXPECT_TRUE(dry_sdf.dist_720(960.0, 320.0) >= 80.0); // 东侧大庭院高干地余量
+
+        // 浮漂位于 A1 鱼位 (480, 260)，当前摇杆已向左偏 (-100, -40)
+        const SixPondDryCancelPlan plan = plan_dry_sdf_cancel_targets(
+            dry_sdf, Point{480, 260}, -100.0, -40.0, single_gain,
+            cast_pt, drag_x0, drag_y0, drag_x1, drag_y1, 1.0, 420.0);
+        EXPECT_TRUE(plan.valid);
+        EXPECT_TRUE(plan.primary_clearance_720 >= 60.0);
+        // 必须向东拉入东侧灰砖大庭院，严禁向正南或过偏东南跌入背后水池
+        EXPECT_TRUE(plan.primary_pt.x > cast_pt.x + 60);
+        EXPECT_TRUE(plan.primary_pt.y < cast_pt.y + 80);
+        // 反算 ±20% 预测落点全部落在东侧宽干地（robust_clr >= 60）
+        const double dsx = static_cast<double>(plan.primary_pt.x - cast_pt.x) - (-100.0);
+        const double dsy = static_cast<double>(plan.primary_pt.y - cast_pt.y) - (-40.0);
+        const double ky = (dsy < 0.0) ? single_gain.ky_up : single_gain.ky_dn;
+        for (const double ks : {0.80, 1.00, 1.20}) {
+            const double px = 480.0 + dsx * single_gain.kx * ks;
+            const double py = 260.0 + dsy * ky * ks;
+            EXPECT_TRUE(px >= 640.0);
+            EXPECT_TRUE(dry_sdf.dist_720(px, py) >= 60.0);
+        }
+    }
+
+    // (b) 双池拓扑（上中区 y∈[120..392] 双池，南侧 y∈[400..632] 宽阔南干步道）-> 选出南向干庭院并淘汰上侧双池水面
+    {
+        Image dbl_mask(320, 180, PixelFormat::Gray8, 0u);
+        for (int y = 30; y < 98; ++y) {
+            for (int x = 35; x < 142; ++x) dbl_mask.row(y)[x] = 255u;
+            for (int x = 158; x < 285; ++x) dbl_mask.row(y)[x] = 255u;
+        }
+        const Image cancel_mask = build_six_pond_cancel_mask_small(dbl_mask.view(), 1, 0.0);
+        const SixPondWaterSdf dry_sdf = compute_dry_sdf_small(cancel_mask.view());
+        EXPECT_TRUE(dry_sdf.valid());
+        EXPECT_TRUE(dry_sdf.dist_720(800.0, 260.0) == 0.0);  // 上侧右池水面
+        EXPECT_TRUE(dry_sdf.dist_720(640.0, 520.0) >= 60.0); // 南向干步道
+
+        const SixPondDryCancelPlan plan = plan_dry_sdf_cancel_targets(
+            dry_sdf, Point{780, 300}, 40.0, -30.0, dbl_gain,
+            cast_pt, drag_x0, drag_y0, drag_x1, drag_y1, 1.0, 420.0);
+        EXPECT_TRUE(plan.valid);
+        EXPECT_TRUE(plan.primary_clearance_720 >= 50.0);
+        EXPECT_TRUE(plan.primary_pt.y > cast_pt.y + 60); // 必须南拉进南向干庭院而非北拉上池
+        const double dsx = static_cast<double>(plan.primary_pt.x - cast_pt.x) - 40.0;
+        const double dsy = static_cast<double>(plan.primary_pt.y - cast_pt.y) - (-30.0);
+        const double ky = (dsy < 0.0) ? dbl_gain.ky_up : dbl_gain.ky_dn;
+        for (const double ks : {0.80, 1.00, 1.20}) {
+            const double px = 780.0 + dsx * dbl_gain.kx * ks;
+            const double py = 300.0 + dsy * ky * ks;
+            EXPECT_TRUE(py >= 400.0 && py <= 620.0);
+            EXPECT_TRUE(dry_sdf.dist_720(px, py) >= 50.0);
+        }
+    }
+}
+
+// 16B. Phase 1 无偏过冲增益学习 + kMaxGain=3.00 + 未标定 0.72 阻尼：
+// 未标定 Left 场景 j=1 以小步 |dsx|≈15px 过冲（d_after > d_before, obs_kx≈2.5），仍写回 flick_gains 且 j=2 命中。
+void test_phase1_unbiased_overshoot_gain_learning() {
+    using namespace petit;
+    using namespace petit::six_pond;
+    const double dpi_r = test_720p_dpi_ratio();
+
+    FakeClock clock;
+    TurboCastRecordingTouch backend;
+    backend.clock = &clock;
+    TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    FakeHudProbe hud;
+    VisionBundle vision;
+    SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+    cfg.use_onnx = false;
+    internal::SixPondAiModels ai{};
+    FishingFunnel funnel;
+    SixPondFlickGainStore gains;
+    std::uint64_t fseq = 0;
+
+    TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+    TaskContext ctx{};
+    ctx.frames = &frames;
+    ctx.touch = &touch;
+    ctx.clock = &clock;
+    ctx.mapper = &mapper;
+    ctx.hud_probe = &hud;
+    ctx.vision = &vision;
+
+    internal::SixPondTurboCastParams p{};
+    p.ctx = &ctx;
+    p.cfg = &cfg;
+    p.ai = &ai;
+    p.funnel = &funnel;
+    p.flick_gains = &gains;
+    p.frame_seq = &fseq;
+    p.pond_id = "A3";
+    p.target_xy = Point{520, 260};
+    p.feet_pt = Point{640, 450};
+    p.scene = SixPondFlickScene::Left;
+    p.max_judgements = 2;
+    p.live_fish_detect_fn = [](const ImageView&) {
+        FishShadow f{};
+        f.cx = 520;
+        f.cy = 260;
+        f.score = 0.90;
+        return std::vector<FishShadow>{f};
+    };
+    int j1_end_moves = 0;
+    p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+        int moves = 0;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "move") ++moves;
+        }
+        // Phase 0：距鱼 35px（d_before = 35），未标定 Left 0.72 阻尼算出 move_dsx ≈ -15px（>=12 且 <22）
+        if (moves == 0) {
+            return make_turbo_bobber(BobberState::Miss, Point{555, 260});
+        }
+        if (j1_end_moves == 0) {
+            j1_end_moves = moves;
+        }
+        // j=1 过冲至 (512, 296)：cl_x = -43px (obs_kx ≈ 2.47 > 2.05)，且 d_after ≈ 36.9 > d_before (35.0)
+        if (moves == j1_end_moves) {
+            return make_turbo_bobber(BobberState::Miss, Point{512, 296});
+        }
+        // j=2 依据学出的高增益精准上推命中鱼影
+        return make_turbo_bobber(BobberState::Hit, Point{520, 260}, 0.94);
+    };
+
+    const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+    EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+    EXPECT_TRUE(res.cast_released && res.hit_fish);
+
+    // 验证 j=1 小步幅确实落在 [12, 20]（受未标定 0.72 阻尼控制）
+    double j1_dsx = 0.0;
+    int seen = 0;
+    for (const auto& ev : backend.events) {
+        if (ev.op == "move") {
+            ++seen;
+            if (seen == j1_end_moves) {
+                j1_dsx = std::abs(static_cast<double>(ev.x - cast_pt.x));
+                break;
+            }
+        }
+    }
+    EXPECT_TRUE(j1_dsx >= 12.0 && j1_dsx <= 20.0);
+
+    // 验证即使 d_after > d_before 且 obs_kx > 2.05，依然成功写回 flick_gains（kMaxGain=3.00）
+    const auto g_after = gains.get(SixPondFlickScene::Left, dpi_r);
+    EXPECT_TRUE(g_after.samples_x >= 1);
+    EXPECT_TRUE(g_after.kx > 1.95 * dpi_r);
+}
+
+// 16C. Phase 1 水体 SDF 物理实线放竿门控：
+// near_elevated_south_wall=true 下，d=31px 实线在水中 (sdf>=10px) 立刻放竿，在水泥唇 (sdf<10px) 被拦截。
+void test_phase1_water_sdf_physical_solid_release_gate() {
+    using namespace petit;
+    using namespace petit::six_pond;
+    const double dpi_r = test_720p_dpi_ratio();
+
+    // 构造 320x180 水掩膜：水面 y_720 ∈ [120..400] (y_s ∈ [30..100]), x_720 ∈ [120..1160] (x_s ∈ [30..290])
+    Image water_mask(320, 180, PixelFormat::Gray8, 0u);
+    for (int y = 30; y < 100; ++y) {
+        for (int x = 30; x < 290; ++x) water_mask.row(y)[x] = 255u;
+    }
+    const SixPondWaterSdf water_sdf = compute_water_sdf_small(water_mask.view());
+    EXPECT_TRUE(water_sdf.valid());
+    EXPECT_TRUE(water_sdf.dist_720(531.0, 260.0) >= 100.0); // 开阔水面内部 (>> 10px)
+    EXPECT_TRUE(water_sdf.dist_720(531.0, 396.0) < 10.0);   // 紧贴南岸水泥唇 (< 10px)
+
+    auto run_case = [&](Point fish_pt, Point hit_bobber_pt) -> AimCastOutcome {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Single, 1.35 * dpi_r, dpi_r);
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = fish_pt;
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.near_elevated_south_wall = true;
+        p.active_sdf = &water_sdf;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [fish_pt](const ImageView&) {
+            FishShadow f{};
+            f.cx = fish_pt.x;
+            f.cy = fish_pt.y;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) return make_turbo_bobber(BobberState::Miss, Point{fish_pt.x + 80, fish_pt.y});
+            // j=1 落到距鱼 31px 的高置信实线
+            return make_turbo_bobber(BobberState::Hit, hit_bobber_pt, 0.88);
+        };
+        return internal::run_six_pond_turbo_cast_v4(p);
+    };
+
+    // (a) j=1 亮起实线 (d=31px, conf=0.88) -> R32 松绑后立刻放竿（HitCast），绝不因旧 SDF 或 j==1 门槛拒放飘杆
+    const AimCastOutcome in_water = run_case(Point{500, 260}, Point{531, 260});
+    EXPECT_TRUE(in_water.status == AimCastStatus::HitCast);
+    EXPECT_TRUE(in_water.cast_released && in_water.hit_fish);
+
+    // (b) 远离鱼影的南壁假实线（d=78px, dy=+76px）-> 仍由物理底线（d<=62 && dy<=36）可靠拦截（!cast_released）
+    const AimCastOutcome on_wall_fake = run_case(Point{500, 320}, Point{520, 396});
+    EXPECT_TRUE(!on_wall_fake.cast_released);
+    EXPECT_TRUE(on_wall_fake.status == AimCastStatus::Cancelled);
+}
+
+// 16D. R31 Dry-SDF 绝对 p0 锚定 + 4 档半径采样：
+// (a) out_of_range 饱和 cur_sx=+380 下，以 p0 锚定仍准确选出南向高余量干岸；
+// (b) A1 窄南步道 + 背后大池 + 宽北岸下，4 档采样使 -420px 正北方向命中屏内宽北干岸不再因出界计 0。
+void test_r31_dry_sdf_p0_anchor_and_four_tier_radius() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    CoordMapper mapper(1280, 720);
+    const Point cast_pt = mapper.cast_stick_center();
+    const int drag_x0 = 12;
+    const int drag_y0 = 100;
+    const int drag_x1 = 1267;
+    const int drag_y1 = 707;
+    const SixPondFlickGain dbl_gain = SixPondFlickGainStore::default_gain(SixPondFlickScene::Right0, 1.0);
+    const SixPondFlickGain single_gain = SixPondFlickGainStore::default_gain(SixPondFlickScene::Single, 1.0);
+
+    // (a) out_of_range 饱和 cur_sx=+380：以 p0_720=(740, 300) 为绝对锚点仍选出南向干岸（±20% 落点均 >=50px）
+    {
+        Image dbl_mask(320, 180, PixelFormat::Gray8, 0u);
+        for (int y = 30; y < 98; ++y) {
+            for (int x = 35; x < 142; ++x) dbl_mask.row(y)[x] = 255u;
+            for (int x = 158; x < 285; ++x) dbl_mask.row(y)[x] = 255u;
+        }
+        const Image cancel_mask = build_six_pond_cancel_mask_small(dbl_mask.view(), 1, 0.0);
+        const SixPondWaterSdf dry_sdf = compute_dry_sdf_small(cancel_mask.view());
+        const Point p0{740, 300};
+        const SixPondDryCancelPlan plan = plan_dry_sdf_cancel_targets(
+            dry_sdf, Point{1020, 260}, /*cur_sx=*/380.0, /*cur_sy=*/40.0, dbl_gain,
+            cast_pt, drag_x0, drag_y0, drag_x1, drag_y1, 1.0, 420.0, p0);
+        EXPECT_TRUE(plan.valid);
+        EXPECT_TRUE(plan.primary_clearance_720 >= 50.0);
+        EXPECT_TRUE(plan.primary_pt.y > cast_pt.y + 60);
+        const double cand_sx = static_cast<double>(plan.primary_pt.x - cast_pt.x);
+        const double cand_sy = static_cast<double>(plan.primary_pt.y - cast_pt.y);
+        const double ky = (cand_sy < 0.0) ? dbl_gain.ky_up : dbl_gain.ky_dn;
+        for (const double ks : {0.80, 1.00, 1.20}) {
+            const double px = static_cast<double>(p0.x) + cand_sx * dbl_gain.kx * ks;
+            const double py = static_cast<double>(p0.y) + cand_sy * ky * ks;
+            EXPECT_TRUE(px >= 16.0 && px <= 1264.0 && py >= 400.0 && py <= 620.0);
+            EXPECT_TRUE(dry_sdf.dist_720(px, py) >= 50.0);
+        }
+    }
+
+    // (b) A1 地形（窄南步道 + 背后通栏水池 + 宽北干岸 y∈[8..180]），东侧水延伸至 x=1040（+135px 够不到东岸）
+    {
+        Image a1_north_mask(320, 180, PixelFormat::Gray8, 0u);
+        for (int y = 45; y < 90; ++y) {
+            for (int x = 25; x < 260; ++x) a1_north_mask.row(y)[x] = 255u; // 主水池 y∈[180..360]
+        }
+        for (int y = 107; y < 165; ++y) {
+            for (int x = 10; x < 310; ++x) a1_north_mask.row(y)[x] = 255u; // 背后通栏水池 y∈[428..660]
+        }
+        const SixPondWaterSdf dry_sdf = compute_dry_sdf_small(a1_north_mask.view());
+        const Point p0{520, 260};
+        const SixPondDryCancelPlan plan = plan_dry_sdf_cancel_targets(
+            dry_sdf, p0, 0.0, 0.0, single_gain,
+            cast_pt, drag_x0, drag_y0, drag_x1, drag_y1, 1.0, 420.0, p0);
+        EXPECT_TRUE(plan.valid);
+        EXPECT_TRUE(plan.primary_clearance_720 >= 30.0);
+        // 必须选中北岸安全干地（cand_sy < -60）而非被 1.00 冲出屏幕计 0 或落进南侧背后池
+        EXPECT_TRUE(plan.primary_pt.y < cast_pt.y - 60);
+    }
+}
+
+// 16E. R31/R37 视觉闭环岸位/隔堤测量 + 左池 -37° 对称偏镜 + 恢复右池 0° R8 稳态微转：
+// (a) 0° 已到位保持 R8 0ms 免微转（不因 d_curb>36 盲目正北撞入 curb=12px）；强重试贴坎 (d_curb<=24) 偏东北脱角；
+// (b) +37° 已彻底脱隔堤角 (>=50px) 且贴水沿 (<=26px) -> 跳过右滑只做 85ms 垂直面水轻点；
+// (c) +37° 紧贴隔堤角 (div_clear=10px) -> 保持 215ms 右滑 + 95ms 面水二段；
+// (d) -37° 左池对称偏镜（LeftPool37 / Left37）：南半区鱼 (520,358) 移入中央开阔区精准归属 B3、隔离 B2，微转原地正对 [-0.60π,-0.52π]。
+void test_r31_visual_closed_loop_shore_servo() {
+    using namespace petit;
+    using namespace petit::six_pond;
+    constexpr double kPi = 3.14159265358979323846;
+    const SixPondPoolBox right_box{true, 650.0, 140.0, 1080.0, 380.0, 860.0, 250.0};
+
+    // (a) 0° 已在隔堤右侧 (div=580, d_curb≈48)：常规同池续钓 0ms 免微转；贴坎 (d_curb=14) 强重试偏东北 [-0.36π, -0.28π] 脱角不撞北墙
+    {
+        Image mask0(320, 180, PixelFormat::Gray8, 0u);
+        for (int y = 30; y <= 100; ++y) {
+            for (int x = 150; x < 280; ++x) mask0.row(y)[x] = 255u;
+        }
+        const SixPondShoreMargins shore = measure_six_pond_shore_margins(mask0.view(), 1, 0.0, 580.0);
+        EXPECT_TRUE(shore.valid);
+        EXPECT_TRUE(shore.d_curb_720 >= 44.0 && shore.d_curb_720 <= 56.0);
+        EXPECT_TRUE(std::abs(shore.div_clear_720 - 60.0) < 1e-6);
+
+        const auto keep_plan = plan_six_pond_body_pivot(
+            SixPondPondSideState::RightPool, "A2", 0.0, /*force_strong=*/false,
+            /*station_pivoted=*/true, /*pool_changed=*/false, -0.42 * kPi, 860.0,
+            860.0, 260.0, 640.0, 450.0, right_box, /*divider_x_720=*/580.0, shore);
+        EXPECT_TRUE(!keep_plan.should_pivot);
+
+        const SixPondShoreMargins jammed_shore{true, 14.0, 40.0};
+        const auto escape_plan = plan_six_pond_body_pivot(
+            SixPondPondSideState::RightPool, "B2", 0.0, /*force_strong=*/true,
+            /*station_pivoted=*/true, /*pool_changed=*/false, -0.44 * kPi, 860.0,
+            860.0, 260.0, 640.0, 450.0, right_box, /*divider_x_720=*/580.0, jammed_shore);
+        EXPECT_TRUE(escape_plan.should_pivot);
+        EXPECT_TRUE(escape_plan.angle_rad >= -0.36 * kPi - 1e-6 && escape_plan.angle_rad <= -0.28 * kPi + 1e-6);
+        EXPECT_TRUE(std::abs(escape_plan.dur_s - 0.155) < 1e-6);
+    }
+
+    // (b) +37° 已脱隔堤角且贴水沿：斜南岸距脚位沿 -118° 仅 16px，沿 -208° 宽阔开水 >=80px 才遇干隔堤
+    {
+        Image mask37(320, 180, PixelFormat::Gray8, 0u);
+        const double norm_rad = -118.0 * kPi / 180.0;
+        const double nx = std::cos(norm_rad);
+        const double ny = std::sin(norm_rad);
+        const double div_rad = -208.0 * kPi / 180.0;
+        const double dx_div = std::cos(div_rad);
+        const double dy_div = std::sin(div_rad);
+        for (int y = 0; y < 180; ++y) {
+            for (int x = 0; x < 320; ++x) {
+                const double x720 = x * 4.0;
+                const double y720 = y * 4.0;
+                const double rx = x720 - 640.0;
+                const double ry = y720 - 450.0;
+                const double proj_n = rx * nx + ry * ny;   // 沿 -118° 入水深度
+                const double proj_d = rx * dx_div + ry * dy_div; // 沿 -208° 朝左隔堤距离
+                if (proj_n >= 16.0 && proj_n <= 260.0 && proj_d <= 80.0) {
+                    mask37.row(y)[x] = 255u;
+                }
+            }
+        }
+        const SixPondShoreMargins shore = measure_six_pond_shore_margins(mask37.view(), 1, 37.0, std::nullopt);
+        EXPECT_TRUE(shore.valid);
+        EXPECT_TRUE(shore.d_curb_720 >= 12.0 && shore.d_curb_720 <= 24.0);
+        EXPECT_TRUE(shore.div_clear_720 >= 70.0);
+
+        const auto plan = plan_six_pond_body_pivot(
+            SixPondPondSideState::Center, "B2", 37.0, /*force_strong=*/false,
+            /*station_pivoted=*/false, /*pool_changed=*/true, -1.57, 640.0,
+            720.0, 240.0, 640.0, 450.0, right_box, std::nullopt, shore);
+        EXPECT_TRUE(plan.should_pivot);
+        EXPECT_TRUE(!plan.has_face_tap); // 已脱角贴岸：跳过右滑仅做 120ms 朝角平分线面水轻点
+        EXPECT_TRUE(std::abs(plan.angle_rad - (-0.55 * kPi)) < 1e-6);
+        EXPECT_TRUE(std::abs(plan.dur_s - 0.120) < 1e-6);
+    }
+
+    // (c) +37° 紧贴隔堤角（div_clear=10px）：保持 215ms 右滑 + R39 145ms 角平分线面水二段
+    {
+        const SixPondShoreMargins tight_shore{true, 20.0, 10.0};
+        const auto plan = plan_six_pond_body_pivot(
+            SixPondPondSideState::Center, "B2", 37.0, /*force_strong=*/false,
+            /*station_pivoted=*/false, /*pool_changed=*/true, -1.57, 640.0,
+            720.0, 240.0, 640.0, 450.0, right_box, std::nullopt, tight_shore);
+        EXPECT_TRUE(plan.should_pivot && plan.has_face_tap);
+        EXPECT_TRUE(std::abs(plan.angle_rad - (-0.25 * kPi)) < 1e-6);
+        EXPECT_TRUE(std::abs(plan.dur_s - 0.215) < 1e-5);
+        EXPECT_TRUE(std::abs(plan.face_dur_s - 0.145) < 1e-6);
+    }
+
+    // (d) R37 左抬高池（A3/B3）-37° 对称偏镜：南半区移入屏幕中央开阔区 (520,358) 归属 B3、排斥 B2，LeftPool37 微转原地对水不撞西台
+    {
+        EXPECT_TRUE(resolve_six_pond_flick_scene(std::optional<int>(-1), -37.0) == SixPondFlickScene::Left37);
+        EXPECT_TRUE(fish_belongs_to_pond_with_bias("B3", 520.0, 358.0, -37.0));
+        EXPECT_TRUE(!fish_belongs_to_pond_with_bias("B2", 520.0, 358.0, -37.0));
+        EXPECT_TRUE(!is_unreachable_six_pond_left_dead_zone(-1, -37.0, 520.0, 125.0));
+
+        const SixPondPoolBox left37_box{true, 260.0, 120.0, 860.0, 380.0, 560.0, 260.0};
+        const auto p_enter = plan_six_pond_body_pivot(
+            SixPondPondSideState::Center, "B3", -37.0, /*force_strong=*/false,
+            /*station_pivoted=*/false, /*pool_changed=*/true, -1.57, 640.0,
+            520.0, 358.0, 640.0, 450.0, left37_box, std::nullopt);
+        EXPECT_TRUE(p_enter.should_pivot && !p_enter.has_face_tap);
+        EXPECT_TRUE(p_enter.angle_rad >= -0.60 * kPi - 1e-6 && p_enter.angle_rad <= -0.52 * kPi + 1e-6);
+        EXPECT_TRUE(std::abs(p_enter.dur_s - 0.145) < 1e-6);
+
+        const auto p_keep = plan_six_pond_body_pivot(
+            SixPondPondSideState::LeftPool37, "B3", -37.0, /*force_strong=*/false,
+            /*station_pivoted=*/true, /*pool_changed=*/false, p_enter.angle_rad, 520.0,
+            540.0, 340.0, 640.0, 450.0, left37_box, std::nullopt);
+        EXPECT_TRUE(!p_keep.should_pivot);
+    }
+}
+
+// 16F. R35 严格 2 步闭环（禁 3 步乱飘）+ 物理稳态确认（28ms/22ms + drift2 <= 12）
+void test_r31_event_driven_frame_flip_and_pass1_drift_guard() {
+    using namespace petit;
+    using namespace petit::six_pond;
+
+    // (a) 严格 2 步上限：j=1/j=2 始终未亮实线时不扩展 j=3 乱飘，干净干撤退出；j=2 亮实线 (d=28px, conf=0.68) 立刻放竿
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A2";
+        p.target_xy = Point{700, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right0;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 700;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        int last_seen_moves = 0;
+        int move_batches = 0;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int cur_moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++cur_moves;
+            }
+            if (cur_moves > last_seen_moves) {
+                ++move_batches;
+                last_seen_moves = cur_moves;
+            }
+            if (move_batches == 0) return make_turbo_bobber(BobberState::Miss, Point{560, 260});
+            if (move_batches == 1) return make_turbo_bobber(BobberState::Miss, Point{660, 260});
+            return make_turbo_bobber(BobberState::Hit, Point{672, 260}, 0.68); // j=2 双实线直接放竿，不扩 j=3
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        EXPECT_TRUE(move_batches == 2);
+    }
+
+    // (b) pass=0 与 pass=1 连续漂移 > 14.0（高速飞掠）-> 必须拦截绝不误放竿
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = Point{640, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 640;
+            f.cy = 260;
+            f.score = 0.90;
+            return std::vector<FishShadow>{f};
+        };
+        int calls = 0;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            ++calls;
+            if (calls == 1) return make_turbo_bobber(BobberState::Hit, Point{640, 260}, 0.93);
+            if (calls == 2) return make_turbo_bobber(BobberState::Hit, Point{668, 260}, 0.93); // pass=0 漂移 28px > 24
+            if (calls == 3) return make_turbo_bobber(BobberState::Hit, Point{692, 260}, 0.93); // pass=1 仍漂移 24px > 20
+            return make_turbo_bobber(BobberState::Miss, Point{710, 260});
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(!res.cast_released);
+        EXPECT_TRUE(res.status == AimCastStatus::Cancelled);
+        EXPECT_TRUE(calls >= 3);
+    }
+
+    // (c) R36 移动鱼速度预判 2 步直达：j=1 静止双帧测得鱼向右游动 (+80 px/s) -> 即使 j=1 亮实线也绝不提前甩钩，
+    //     而是由 j=2 叠加提前量（> 当前鱼位 x）2 步直达游动鱼正前方放竿！
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Single, 1.35 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = Point{520, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.max_judgements = 2;
+
+        // 鱼以 +90 px/s 匀速向右游动：f(t) = 520 + 90 * (t - t_init)
+        double t_init = -1.0;
+        p.live_fish_detect_fn = [&](const ImageView&) {
+            if (t_init < 0.0) t_init = clock.now_s();
+            const double dt = std::max(0.0, clock.now_s() - t_init);
+            FishShadow f{};
+            f.cx = static_cast<int>(std::lround(520.0 + 90.0 * dt));
+            f.cy = 260;
+            f.score = 0.92;
+            return std::vector<FishShadow>{f};
+        };
+
+        int last_seen_moves = 0;
+        int move_batches = 0;
+        int j1_end_ax = cast_pt.x;
+        int j2_end_ax = cast_pt.x;
+        int j1_bob_x = -1;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int cur_moves = 0;
+            int last_x = cast_pt.x;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") {
+                    ++cur_moves;
+                    last_x = ev.x;
+                }
+            }
+            if (cur_moves > last_seen_moves) {
+                ++move_batches;
+                last_seen_moves = cur_moves;
+                if (move_batches == 1) j1_end_ax = last_x;
+                if (move_batches == 2) j2_end_ax = last_x;
+            }
+            if (move_batches == 0) return make_turbo_bobber(BobberState::Miss, Point{460, 260});
+            const double dt = (t_init >= 0.0) ? std::max(0.0, clock.now_s() - t_init) : 0.0;
+            const int cur_fx = static_cast<int>(std::lround(520.0 + 90.0 * dt));
+            // 摇杆静止后浮漂停留在真实落水点 j1_bob_x，鱼以 +90 px/s 继续向右游离；即使首帧亮实线也禁止 j=1 抢放
+            if (move_batches == 1) {
+                if (j1_bob_x < 0) j1_bob_x = cur_fx - 6;
+                return make_turbo_bobber(BobberState::Hit, Point{j1_bob_x, 260}, 0.90);
+            }
+            return make_turbo_bobber(BobberState::Hit, Point{cur_fx + 18, 260}, 0.92);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        // 严格 2 步完成拦截（绝不 j=1 甩钩，绝不 3 步乱飘），且 j=2 明显向右超前预判
+        EXPECT_TRUE(move_batches == 2);
+        EXPECT_TRUE(j2_end_ax > j1_end_ax + 12);
+    }
+
+    // (d) R37 抗 YOLO 框抖动：静止鱼存在 ±3px 抖动 (520 -> 517 -> 522) 时绝不伪造假速度，j=1 落入鱼心 (d<=28px) 立即 1 步快放
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Single, 1.35 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A1";
+        p.target_xy = Point{520, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Single;
+        p.max_judgements = 2;
+
+        int fish_calls = 0;
+        p.live_fish_detect_fn = [&](const ImageView&) {
+            ++fish_calls;
+            FishShadow f{};
+            f.cx = (fish_calls == 1) ? 520 : ((fish_calls == 2) ? 517 : 522);
+            f.cy = 260;
+            f.score = 0.92;
+            return std::vector<FishShadow>{f};
+        };
+
+        int last_seen_moves = 0;
+        int move_batches = 0;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int cur_moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++cur_moves;
+            }
+            if (cur_moves > last_seen_moves) {
+                ++move_batches;
+                last_seen_moves = cur_moves;
+            }
+            if (move_batches == 0) return make_turbo_bobber(BobberState::Miss, Point{460, 260});
+            return make_turbo_bobber(BobberState::Hit, Point{516, 260}, 0.90);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        EXPECT_TRUE(move_batches == 1);
+    }
+    // (e) R38 蘑菇帽遮挡实线豁免（Hit 低置信 0.52 / bobber_vision:878 降级 Miss+ai_label=None+p_ms=0.04+ring_cov=0.65）+ 巨骨舌鱼 36/36 放行 vs 56/45 空水外圈拦截 + 撤竿前实线复核 + +37° 干撤掩膜不涂瞎右侧干步道
+    {
+        // 1) 蘑菇帽遮挡导致 bobber_vision:878 将几何实环降级为 Miss（ai_label=None, p_ms=0.04, p_sol=0.38, ring_cov=0.65, transitions=4, d=10px）-> 正常放竿 HitCast
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Right0, 1.40 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A2";
+        p.target_xy = Point{700, 340};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right0;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 700;
+            f.cy = 340;
+            f.score = 0.91;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            int moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++moves;
+            }
+            if (moves == 0) return make_turbo_bobber(BobberState::Miss, Point{820, 340});
+            BobberHit hat_solid{};
+            hat_solid.state = BobberState::Miss; // 模拟 bobber_vision:878 p_solid<0.50 降级
+            hat_solid.center = Point{690, 341};  // d=10px 正中鱼心
+            hat_solid.scale = 1.0;
+            hat_solid.ring_cov = 0.65;
+            hat_solid.ring_transitions = 4;
+            hat_solid.ai_used = true;
+            hat_solid.ai_label = ReticleClass::None;
+            hat_solid.ai_confidence = 0.57;
+            hat_solid.ai_probs = {0.57, 0.04, 0.38, 0.01};
+            return hat_solid;
+        };
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+    }
+
+    {
+        // 2) j=2 大鱼 36/36 (d=36, dy_below=36) 放行，但 56/45 空水外圈仍严厉拦截
+        auto run_j2_envelope_case = [](Point bob_pt) -> AimCastOutcome {
+            FakeClock clock;
+            TurboCastRecordingTouch backend;
+            backend.clock = &clock;
+            TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+            CoordMapper mapper(1280, 720);
+            FakeHudProbe hud;
+            VisionBundle vision;
+            SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+            cfg.use_onnx = false;
+            internal::SixPondAiModels ai{};
+            FishingFunnel funnel;
+            SixPondFlickGainStore gains;
+            (void)gains.observe_x(SixPondFlickScene::Left, 1.40 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+            std::uint64_t fseq = 0;
+            TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+            TaskContext ctx{};
+            ctx.frames = &frames;
+            ctx.touch = &touch;
+            ctx.clock = &clock;
+            ctx.mapper = &mapper;
+            ctx.hud_probe = &hud;
+            ctx.vision = &vision;
+            internal::SixPondTurboCastParams p{};
+            p.ctx = &ctx;
+            p.cfg = &cfg;
+            p.ai = &ai;
+            p.funnel = &funnel;
+            p.flick_gains = &gains;
+            p.frame_seq = &fseq;
+            p.pond_id = "A3";
+            p.target_xy = Point{440, 260};
+            p.feet_pt = Point{640, 450};
+            p.scene = SixPondFlickScene::Left;
+            p.max_judgements = 2;
+            p.live_fish_detect_fn = [](const ImageView&) {
+                FishShadow f{};
+                f.cx = 440;
+                f.cy = 260;
+                f.score = 0.92;
+                return std::vector<FishShadow>{f};
+            };
+            int last_moves = 0;
+            int batches = 0;
+            p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+                int cur_moves = 0;
+                for (const auto& ev : backend.events) {
+                    if (ev.op == "move") ++cur_moves;
+                }
+                if (cur_moves > last_moves) {
+                    ++batches;
+                    last_moves = cur_moves;
+                }
+                if (batches == 0) return make_turbo_bobber(BobberState::Miss, Point{520, 260});
+                if (batches == 1) return make_turbo_bobber(BobberState::Miss, Point{490, 260});
+                return make_turbo_bobber(BobberState::Hit, bob_pt, 0.92);
+            };
+            return internal::run_six_pond_turbo_cast_v4(p);
+        };
+        const AimCastOutcome arapaima_ok = run_j2_envelope_case(Point{440, 296}); // d=36, dy_below=36
+        EXPECT_TRUE(arapaima_ok.status == AimCastStatus::HitCast && arapaima_ok.cast_released);
+        const AimCastOutcome halo_rej = run_j2_envelope_case(Point{473, 305}); // d=55.8, dy_below=45
+        EXPECT_TRUE(halo_rej.status == AimCastStatus::Cancelled && !halo_rej.cast_released);
+    }
+
+    {
+        // 3) +37° build_six_pond_cancel_mask_small 绝不涂瞎右侧真实东南干走廊
+        Image bias37_small(320, 180, PixelFormat::Gray8, 0u);
+        for (int y = 30; y < 96; ++y) {
+            for (int x = 60; x < 190; ++x) bias37_small.row(y)[x] = 255u; // +37° 右池水体
+        }
+        const Image cm37 = build_six_pond_cancel_mask_small(bias37_small.view(), 1, 37.0);
+        EXPECT_TRUE(!cm37.empty());
+        // 右侧真实干走廊 (x_small=240, y_small=70 -> 720p (960, 280)) 必须保持干地 (0u)，严禁被涂成 255u 假水体！
+        EXPECT_TRUE(cm37.row(70)[240] == 0u);
+    }
+
+    // (f) R39 撞红回退至上次白实线位并放竿（模拟 R38 视频 02:00.500 & 03:54.000 B3@-37°：起手白实线 d=56px，j=1 往下拖红 -> 自动退回 cast_pt 复核放竿 HitCast）
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Left37, 1.45 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        (void)gains.observe_y(SixPondFlickScene::Left37, 40.0, 0.92 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        std::uint64_t fseq = 0;
+
+        auto last_stick_pt = [&]() -> Point {
+            Point cur = cast_pt;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "down" || ev.op == "move") {
+                    cur = Point{ev.x, ev.y};
+                }
+            }
+            return cur;
+        };
+
+        TurboCastLambdaFrames frames([&](int n) {
+            Image img = make_water_bg_frame(n);
+            const Point cur = last_stick_pt();
+            // 只要摇杆向下拖离 cast_pt > 20px，即在摇杆处绘强红球（模拟南沿撞红）
+            if (cur.y > cast_pt.y + 20) {
+                draw_red_knob_circle(img, cur, 28);
+            }
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B3";
+        p.target_xy = Point{540, 270};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Left37;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 540;
+            f.cy = 270;
+            f.score = 0.88;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            const Point cur = last_stick_pt();
+            if (cur.y > cast_pt.y + 20) {
+                return make_turbo_bobber(BobberState::Red, Point{540, 276}, 0.95);
+            }
+            // 在起手原点 cast_pt 亮双实线白圈（距鱼 56px 在鱼正上方，dy_below=-56）
+            return make_turbo_bobber(BobberState::Hit, Point{540, 214}, 0.94);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        // 确认确实发生过向下拉红、随后退回 cast_pt 并在原点抬手放竿
+        bool moved_down = false;
+        Point up_prev = cast_pt;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "move") {
+                if (ev.y > cast_pt.y + 20) moved_down = true;
+                up_prev = Point{ev.x, ev.y};
+            }
+            if (ev.op == "up") break;
+        }
+        EXPECT_TRUE(moved_down);
+        EXPECT_TRUE(std::abs(up_prev.x - cast_pt.x) <= 2 && std::abs(up_prev.y - cast_pt.y) <= 2);
+    }
+
+    // (g) R40 通用白水 55% 回拉：起手 p0 仅为 Miss 虚线（has_last_solid==false），j=1 拉进 B3@-37° 水泥壁变红 ->
+    // 自动沿来路向 p0 回拉 55% 至贴壁安全白水带亮实线放竿 HitCast（终结 R39 B3 4/4 pullback_recov=0 跳鱼）
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Left37, 1.45 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        (void)gains.observe_y(SixPondFlickScene::Left37, 40.0, 0.92 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        std::uint64_t fseq = 0;
+
+        auto last_stick_pt = [&]() -> Point {
+            Point cur = cast_pt;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "down" || ev.op == "move") {
+                    cur = Point{ev.x, ev.y};
+                }
+            }
+            return cur;
+        };
+
+        TurboCastLambdaFrames frames([&](int n) {
+            Image img = make_water_bg_frame(n);
+            const Point cur = last_stick_pt();
+            // 拖离 cast_pt > 45px 撞上西南红壁，回拉到 15..42px 的安全白水带脱红亮实线
+            if (cur.y > cast_pt.y + 45) {
+                draw_red_knob_circle(img, cur, 28);
+            }
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B3";
+        p.target_xy = Point{533, 272};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Left37;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 533;
+            f.cy = 272;
+            f.score = 0.89;
+            return std::vector<FishShadow>{f};
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            const Point cur = last_stick_pt();
+            const int dy = cur.y - cast_pt.y;
+            if (dy <= 10) {
+                // 起手 p0 在池中为虚线（Miss），has_last_solid 必为 false
+                return make_turbo_bobber(BobberState::Miss, Point{555, 200}, 0.85);
+            }
+            if (dy > 45) {
+                return make_turbo_bobber(BobberState::Red, Point{533, 276}, 0.95);
+            }
+            // 回拉 55% 后落入安全白水带亮实线
+            return make_turbo_bobber(BobberState::Hit, Point{540, 248}, 0.93);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        bool hit_wall = false;
+        Point up_prev = cast_pt;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "move") {
+                if (ev.y > cast_pt.y + 45) hit_wall = true;
+                up_prev = Point{ev.x, ev.y};
+            }
+            if (ev.op == "up") break;
+        }
+        EXPECT_TRUE(hit_wall);
+        EXPECT_TRUE(up_prev.y > cast_pt.y + 10 && up_prev.y <= cast_pt.y + 45);
+    }
+
+    // (h) R40 confirm_red 绝不拖回水面 origin_pt 湿抛：若确认帧瞬红且回拉后仍红，必须走 Dry-SDF 干撤（远离 cast_pt）
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        const Point cast_pt = mapper.cast_stick_center();
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Left37, 1.45 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        (void)gains.observe_y(SixPondFlickScene::Left37, 40.0, 0.92 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        std::uint64_t fseq = 0;
+
+        auto last_stick_pt = [&]() -> Point {
+            Point cur = cast_pt;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "down" || ev.op == "move") {
+                    cur = Point{ev.x, ev.y};
+                }
+            }
+            return cur;
+        };
+
+        TurboCastLambdaFrames frames([&](int n) {
+            Image img = make_water_bg_frame(n);
+            const Point cur = last_stick_pt();
+            // 仅干地撤竿方向（拉向下方南岸 y >= cast_pt.y + 90）才绘红球确认干撤；水面 origin_pt 绝无红球
+            if (cur.y >= cast_pt.y + 90) {
+                draw_red_knob_circle(img, cur, 28);
+            }
+            return img;
+        });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "B3";
+        p.target_xy = Point{539, 271};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Left37;
+        p.max_judgements = 2;
+        p.live_fish_detect_fn = [](const ImageView&) {
+            FishShadow f{};
+            f.cx = 539;
+            f.cy = 271;
+            f.score = 0.89;
+            return std::vector<FishShadow>{f};
+        };
+        int hit_seen = 0;
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            const Point cur = last_stick_pt();
+            if (cur.y <= cast_pt.y + 5) {
+                return make_turbo_bobber(BobberState::Miss, Point{555, 200}, 0.85);
+            }
+            if (hit_seen < 2) {
+                ++hit_seen;
+                return make_turbo_bobber(BobberState::Hit, Point{539, 265}, 0.92);
+            }
+            // confirm_and_release 复核帧与回拉帧持续报红 -> 触发安全干撤
+            return make_turbo_bobber(BobberState::Red, Point{539, 275}, 0.95);
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::CastRejected && !res.cast_released);
+        Point up_prev = cast_pt;
+        for (const auto& ev : backend.events) {
+            if (ev.op == "move") up_prev = Point{ev.x, ev.y};
+            if (ev.op == "up") break;
+        }
+        // 抬手时摇杆必在下方干撤区（y >= cast_pt.y + 90），严禁拖回水面 origin_pt (cast_pt)
+        EXPECT_TRUE(up_prev.y >= cast_pt.y + 90);
+    }
+
+    // (i) R41 相机缓动平移 100% 免疫：j=1 甩杆令屏幕内静止鱼与浮漂共同漂移 (-30px -> -3px -> -3px) 时，
+    // 相对水面向量 rel = fish - bobber 恒定不变，绝不伪造反向速度阻断 1 步居中快放（move_batches == 1）
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Right37, 1.40 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A2";
+        p.target_xy = Point{620, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right37;
+        p.max_judgements = 2;
+
+        int last_moves = 0;
+        int batches = 0;
+        int settle_step = 0;
+        auto cur_cam_shift = [&]() -> int {
+            int cur_moves = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") ++cur_moves;
+            }
+            if (cur_moves > last_moves) {
+                ++batches;
+                last_moves = cur_moves;
+            }
+            // j=1 大步向右甩后相机左移 30px，且落稳期继续缓动每帧左移 3px（鱼与浮漂同移）
+            return (batches == 0) ? 0 : (-30 - 3 * std::min(settle_step, 2));
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            const int cam = cur_cam_shift();
+            if (batches == 0) return make_turbo_bobber(BobberState::Miss, Point{495, 260});
+            const Point bp{616 + cam, 260}; // 始终距鱼仅 4px
+            return make_turbo_bobber(BobberState::Hit, bp, 0.94);
+        };
+        p.live_fish_detect_fn = [&](const ImageView&) {
+            const int cam = cur_cam_shift();
+            if (batches >= 1) ++settle_step;
+            FishShadow f{};
+            f.cx = 620 + cam;
+            f.cy = 260;
+            f.score = 0.92;
+            return std::vector<FishShadow>{f};
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        EXPECT_TRUE(batches == 1);
+    }
+
+    // (j) R41 真实游动鱼正向预判：浮漂停稳后鱼连续两帧向右游 (+4px, +4px) -> 阻止 j=1 抢放并在 j=2 正向向右 (+x) 提前量追击
+    {
+        FakeClock clock;
+        TurboCastRecordingTouch backend;
+        backend.clock = &clock;
+        TouchGuard touch(backend, capability_for_backend(BackendMode::Shizuku), &clock);
+        CoordMapper mapper(1280, 720);
+        FakeHudProbe hud;
+        VisionBundle vision;
+        SixPondFishingConfig cfg = SixPondFishingConfig::from_json("{}");
+        cfg.use_onnx = false;
+        internal::SixPondAiModels ai{};
+        FishingFunnel funnel;
+        SixPondFlickGainStore gains;
+        (void)gains.observe_x(SixPondFlickScene::Right0, 1.40 * test_720p_dpi_ratio(), test_720p_dpi_ratio());
+        std::uint64_t fseq = 0;
+
+        TurboCastLambdaFrames frames([&](int n) { return make_water_bg_frame(n); });
+        TaskContext ctx{};
+        ctx.frames = &frames;
+        ctx.touch = &touch;
+        ctx.clock = &clock;
+        ctx.mapper = &mapper;
+        ctx.hud_probe = &hud;
+        ctx.vision = &vision;
+
+        internal::SixPondTurboCastParams p{};
+        p.ctx = &ctx;
+        p.cfg = &cfg;
+        p.ai = &ai;
+        p.funnel = &funnel;
+        p.flick_gains = &gains;
+        p.frame_seq = &fseq;
+        p.pond_id = "A2";
+        p.target_xy = Point{740, 260};
+        p.feet_pt = Point{640, 450};
+        p.scene = SixPondFlickScene::Right0;
+        p.max_judgements = 2;
+
+        int last_moves = 0;
+        int batches = 0;
+        int j1_fish_calls = 0;
+        int j1_end_stick_x = 0;
+        int j2_end_stick_x = 0;
+        auto poll_batch = [&]() {
+            int cur_moves = 0;
+            int last_x = 0;
+            for (const auto& ev : backend.events) {
+                if (ev.op == "move") {
+                    ++cur_moves;
+                    last_x = ev.x;
+                }
+            }
+            if (cur_moves > last_moves) {
+                ++batches;
+                last_moves = cur_moves;
+                if (batches == 1) j1_end_stick_x = last_x;
+                if (batches == 2) j2_end_stick_x = last_x;
+            }
+        };
+        p.bobber_detect_fn = [&](const ImageView&, std::optional<Point>) {
+            poll_batch();
+            if (batches == 0) return make_turbo_bobber(BobberState::Miss, Point{660, 260});
+            if (batches == 1) return make_turbo_bobber(BobberState::Hit, Point{738, 260}, 0.92);
+            return make_turbo_bobber(BobberState::Hit, Point{760, 260}, 0.95);
+        };
+        p.live_fish_detect_fn = [&](const ImageView&) {
+            poll_batch();
+            FishShadow f{};
+            if (batches == 0) {
+                f.cx = 740;
+            } else if (batches == 1) {
+                ++j1_fish_calls;
+                f.cx = 740 + 4 * std::min(j1_fish_calls - 1, 2); // 740 -> 744 -> 748（真实持续向右游动）
+            } else {
+                f.cx = 758;
+            }
+            f.cy = 260;
+            f.score = 0.92;
+            return std::vector<FishShadow>{f};
+        };
+
+        const AimCastOutcome res = internal::run_six_pond_turbo_cast_v4(p);
+        EXPECT_TRUE(res.status == AimCastStatus::HitCast);
+        EXPECT_TRUE(res.cast_released && res.hit_fish);
+        EXPECT_TRUE(batches == 2);
+        // j=2 必须正向继续向右 (+x) 追击提前量，严禁反向向左甩！
+        EXPECT_TRUE(j2_end_stick_x > j1_end_stick_x + 8);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1236,6 +4868,24 @@ int main() {
     test_physical_state_machine_and_anti_stall();
     test_six_pond_flick_cast_v2_gain_and_step();
     test_closed_loop_pivot_planner_stage_a2();
+    test_six_pond_aim_judgements_config_parsing();
+    test_turbo_cast_v4_near_target_not_clamped_vs_real_edge_saturated();
+    test_turbo_cast_v4_no_stale_knob_red_exempt();
+    test_turbo_cast_v4_confirm_gain_offset_and_anti_poison();
+    test_turbo_cast_v4_cancel_no_southwest_and_no_blind_north();
+    test_turbo_cast_v4_real_two_frame_confirm();
+    test_turbo_cast_v4_vreloc_guard_and_zero_step_hit();
+    test_turbo_cast_v4_cross_divider_dragged_red_recheck_and_safe_cancel();
+    test_turbo_cast_v4_r21_wet_guard_and_two_frame_red_cancel();
+    test_turbo_cast_v4_r24_single_pool_b1_cancel_avoids_south_back_pond();
+    test_turbo_cast_v4_r24_start_red_rescue_solid_exempt_vs_decay_drag();
+    test_turbo_cast_v4_r25_phase0_jitter_window();
+    test_phase1_dry_sdf_cancel_planner();
+    test_phase1_unbiased_overshoot_gain_learning();
+    test_phase1_water_sdf_physical_solid_release_gate();
+    test_r31_dry_sdf_p0_anchor_and_four_tier_radius();
+    test_r31_visual_closed_loop_shore_servo();
+    test_r31_event_driven_frame_flip_and_pass1_drift_guard();
 
     if (g_failures > 0) {
         std::cerr << "[test_six_pond_fishing] FAILED (" << g_failures << " assertions)\n";

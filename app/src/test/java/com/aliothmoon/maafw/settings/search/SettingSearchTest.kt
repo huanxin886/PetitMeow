@@ -422,7 +422,7 @@ class SettingSearchTest {
         assertEquals(65, taskEntries.size)
         assertEquals(project.tasks.map { it.name }.toSet(), taskEntries.map { (it.location as SettingLocation.TaskDetail).taskName }.toSet())
 
-        // 覆盖全部 442 项 PI 选项（顶层全局选项 + 全局条件子项 + 全部任务直属与条件子选项 = 100%）
+        // 覆盖全部 443 项 PI 选项（顶层全局选项 + 全局条件子项 + 全部任务直属与条件子选项 = 100%）
         val coveredOptionNames = buildSet {
             addAll(project.globalOptionNames)
             globalChildEntries.forEach { entry ->

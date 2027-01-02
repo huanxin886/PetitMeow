@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "petit/coastal_ai.hpp"
+#include "petit/fishing_funnel.hpp"
 #include "petit/pond.hpp"
 #include "petit/six_pond.hpp"
 #include "petit/virtual_joystick.hpp"
@@ -237,5 +238,35 @@ private:
     int sprint_taps_this_leg_ = 0;
     int sprint_off_streak_ = 0;
 };
+
+// ============================================================================
+// 六池 4.0 专属特调极速抛竿（方案 A 绝对隔离 + 策略 2 混合两段甩杆 + 门控 X 双帧实线）
+// 仅在 SixPond_TurboCastV4=on && six_pond_aim_judgements > 0 时调用，零修改共享 aim/ 与其他钓鱼任务。
+// ============================================================================
+struct SixPondTurboCastParams {
+    TaskContext* ctx = nullptr;
+    const SixPondFishingConfig* cfg = nullptr;
+    const SixPondAiModels* ai = nullptr;
+    FishingFunnel* funnel = nullptr;
+    SixPondFlickGainStore* flick_gains = nullptr;
+    std::uint64_t* frame_seq = nullptr;
+
+    std::string_view pond_id;
+    Point target_xy{};
+    double timeout_s = 1.65;
+    ImageView cancel_mask_small{};
+    const SixPondWaterSdf* active_sdf = nullptr;
+    std::function<std::vector<FishShadow>(const ImageView&)> live_fish_detect_fn;
+    LocalFishDetectFn local_fish_detect_fn;
+    std::function<bool(const ImageView&, Point)> authorize_release;
+    // 可选单测注入准星检测回调（生产路径留空，直接走 ctx->vision->bobber.detect）。
+    std::function<BobberHit(const ImageView&, std::optional<Point>)> bobber_detect_fn;
+    Point feet_pt{};
+    SixPondFlickScene scene = SixPondFlickScene::Single;
+    bool near_elevated_south_wall = false;
+    int max_judgements = 2;
+};
+
+[[nodiscard]] AimCastOutcome run_six_pond_turbo_cast_v4(const SixPondTurboCastParams& params);
 
 } // namespace petit::six_pond::internal

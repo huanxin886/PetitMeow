@@ -105,10 +105,11 @@ enum class SixPondLegKind : std::uint8_t {
 
 enum class SixPondPondSideState : std::uint8_t {
     Center = 0,      // 刚到站居中位（yaw=0°）
-    LeftPool = 1,    // 已面向双池左侧 3 号池（A3/B3）
+    LeftPool = 1,    // 已面向双池左侧 3 号池（A3/B3, bias=0°）
     RightPool = 2,   // 已面向双池右侧 2 号池（A2/B2, bias=0°）
     RightPool37 = 3, // 已偏镜 +37° 面向双池右侧 2 号池（A2/B2）
     SinglePool = 4,  // 已面向单池（A1/B1）
+    LeftPool37 = 5,  // 已偏镜 -37° 面向双池左侧 3 号池（A3/B3）
 };
 
 struct SixPondPhysicalState {
@@ -122,20 +123,21 @@ struct SixPondPhysicalState {
 // 2.5 六池专属甩狙 2.0（3 通道镜头平移抵消在线增益 + 2 次判定直达鱼影）
 // ============================================================================
 
-// 六池四个独立透视/高差平面场景（全内存会话态，零磁盘标定文件）。
+// 六池五个独立透视/高差平面场景（全内存会话态，零磁盘标定文件）。
 enum class SixPondFlickScene : std::uint8_t {
     Left = 0,     // 抬高左池 A3/B3 (0°)
     Right0 = 1,   // 右池 A2/B2 (0°)
     Right37 = 2,  // 右池 A2/B2 (+37° 偏镜)
     Single = 3,   // 单池 A1/B1 (0°)
+    Left37 = 4,   // 抬高左池 A3/B3 (-37° 偏镜)
 };
 
-// 将 (pond_side, yaw_bias_deg) 映射至四类独立透视场景。
+// 将 (pond_side, yaw_bias_deg) 映射至五类独立透视场景。
 [[nodiscard]] inline constexpr SixPondFlickScene resolve_six_pond_flick_scene(
     std::optional<int> pond_side,
     double yaw_bias_deg) noexcept {
     if (pond_side.has_value() && *pond_side < 0) {
-        return SixPondFlickScene::Left;
+        return (yaw_bias_deg < -5.0) ? SixPondFlickScene::Left37 : SixPondFlickScene::Left;
     }
     if (pond_side.has_value() && *pond_side > 0) {
         return (yaw_bias_deg > 5.0) ? SixPondFlickScene::Right37 : SixPondFlickScene::Right0;
@@ -168,8 +170,8 @@ public:
     static constexpr std::size_t kWindow = 7;
     static constexpr double kMinKxBase = 0.95;
     static constexpr double kMinKyUpBase = 0.65;
-    static constexpr double kMinKyDnBase = 0.78;
-    static constexpr double kMaxGain = 2.05;
+    static constexpr double kMinKyDnBase = 0.45;
+    static constexpr double kMaxGain = 3.00;
 
     [[nodiscard]] static SixPondFlickGain default_gain(SixPondFlickScene scene,
                                                        double dpi_ratio = 1.0) noexcept {
@@ -179,7 +181,12 @@ public:
         case SixPondFlickScene::Left:
             g.kx = 1.65 * r;
             g.ky_up = 1.02 * r;
-            g.ky_dn = 1.12 * r;
+            g.ky_dn = 1.05 * r;
+            break;
+        case SixPondFlickScene::Left37:
+            g.kx = 1.45 * r;
+            g.ky_up = 0.92 * r;
+            g.ky_dn = 1.02 * r;
             break;
         case SixPondFlickScene::Right0:
             g.kx = 1.25 * r;
@@ -290,7 +297,7 @@ private:
         return true;
     }
 
-    std::array<Entry, 4> entries_{};
+    std::array<Entry, 5> entries_{};
 };
 
 // 六池甩狙 2.0 单步矢量输出（射线保向圆盘裁剪，避免原点缩放偏航）。
@@ -314,8 +321,9 @@ struct SixPondFlickStep {
     const double sy = std::isfinite(cur_sy) ? cur_sy : 0.0;
     const double ex = std::isfinite(ex_720) ? ex_720 : 0.0;
     const double ey = std::isfinite(ey_720) ? ey_720 : 0.0;
-    const double kx = std::clamp(std::isfinite(gain.kx) ? gain.kx : 0.88, 0.30, 2.40);
-    const double ky = std::clamp(std::isfinite(gain.ky_for_error(ey)) ? gain.ky_for_error(ey) : 0.60, 0.30, 2.40);
+    const double kx = std::clamp(std::isfinite(gain.kx) ? gain.kx : 0.88, 0.30, SixPondFlickGainStore::kMaxGain);
+    const double ky = std::clamp(
+        std::isfinite(gain.ky_for_error(ey)) ? gain.ky_for_error(ey) : 0.60, 0.30, SixPondFlickGainStore::kMaxGain);
 
     double scale_x = 0.86;
     double scale_y = 0.86;
@@ -412,6 +420,10 @@ inline bool should_skip_same_pond_pivot(SixPondPondSideState cur_state,
         return false;
     }
     if (*side < 0) {
+        if (yaw_bias_deg < -5.0) {
+            return cur_state == SixPondPondSideState::LeftPool37 &&
+                   std::abs(desired_ang - last_pivot_ang) <= 0.40;
+        }
         return cur_state == SixPondPondSideState::LeftPool;
     }
     if (*side > 0) {
@@ -468,6 +480,7 @@ struct SixPondFishingConfig {
     bool auto_refill_food_bag = false;        // 空槽自动打开背包进入便携餐食包补食
     bool travel_food = true;                  // 换边长跨途中提前检查低体力并安全补食
     bool six_pond_turbo_v4 = true;            // 六池专属 4.0 特调极速抛竿开关（默认开启，零影响其他任务）
+    int six_pond_aim_judgements = 2;          // 六池 4.0 特调抛竿有限次干净大步判定次数（2/3/4，0=回退原 4.0 自适应）
     CastStrategy cast_strategy = CastStrategy::V040Adaptive;
     std::string raw_cast_strategy = "v040_adaptive";
     std::string target_quality = "all";       // "all" | "gold_priority" | "gold_only"
@@ -559,6 +572,10 @@ struct SixPondPivotPlan {
     double mag = 0.60;
     double dur_s = 0.175;
     double settle_s = 0.036;
+    bool has_face_tap = false;
+    double face_angle_rad = -1.5707963267948966;
+    double face_mag = 0.55;
+    double face_dur_s = 0.0;
 };
 
 // 左抬高池（A3/B3）远北隔堤凹角物理死区（跨 8 轮 10 败 1 中，抛竿圈无法跨越斜向石隔堤，零色值硬编码）；
@@ -567,11 +584,24 @@ struct SixPondPivotPlan {
                                                                  double yaw_bias_deg,
                                                                  double cx_720,
                                                                  double cy_720) noexcept {
-    if (pond_side >= 0 || yaw_bias_deg > 5.0) {
+    if (pond_side >= 0 || std::abs(yaw_bias_deg) > 5.0) {
         return false;
     }
     return (cx_720 >= 460.0 && cy_720 <= 135.0);
 }
+
+// R31 视觉闭环岸位/隔堤实时余量（基于 water_mask_small 纯几何测量，<0.1ms，零硬编码色值）。
+struct SixPondShoreMargins {
+    bool valid = false;
+    double d_curb_720 = -1.0;    // 脚位 (640,450) 沿入水法线（0°=-90°, +37°=-118°）距首遇水沿像素
+    double div_clear_720 = -1.0; // 距左隔堤东缘横向/沿壁安全余量（>=40px 表示已彻底脱角）
+};
+
+[[nodiscard]] SixPondShoreMargins measure_six_pond_shore_margins(
+    const ImageView& water_mask_small,
+    int pond_side,
+    double yaw_bias_deg,
+    std::optional<double> divider_x_720 = std::nullopt) noexcept;
 
 [[nodiscard]] inline SixPondPivotPlan plan_six_pond_body_pivot(
     SixPondPondSideState cur_state,
@@ -587,7 +617,8 @@ struct SixPondPivotPlan {
     double feet_x_720,
     double feet_y_720,
     const SixPondPoolBox& pool_box,
-    std::optional<double> divider_x_720) noexcept {
+    std::optional<double> divider_x_720,
+    SixPondShoreMargins shore = {}) noexcept {
     constexpr double kPiLocal = 3.14159265358979323846;
     SixPondPivotPlan out{};
 
@@ -607,7 +638,40 @@ struct SixPondPivotPlan {
     }
     const double raw_ang = std::atan2(dy, dx);
     const double feet_right_of_div =
-        (divider_x_720.has_value() && yaw_bias_deg <= 5.0) ? (feet_x_720 - *divider_x_720) : 0.0;
+        (divider_x_720.has_value() && std::abs(yaw_bias_deg) <= 5.0) ? (feet_x_720 - *divider_x_720) : 0.0;
+
+    if (left_pool && yaw_bias_deg < -5.0) {
+        // R37：左抬高池（A3/B3）-37° 对称偏镜面水微转——镜头逆时针转 -37° 后左池整体平移至屏幕正中开阔区，
+        // 世界甜区角 -139° 映射为屏幕摇杆 -102°（[-0.60π, -0.52π]），仅做原地转正面水轻点，绝不向西踏撞南侧混凝土台。
+        if (cur_state != SixPondPondSideState::LeftPool37 || pool_changed || force_strong) {
+            out.should_pivot = true;
+            out.angle_rad = force_strong
+                                ? (-0.56 * kPiLocal)
+                                : std::clamp(raw_ang, -0.60 * kPiLocal, -0.52 * kPiLocal);
+            out.mag = 0.58;
+            out.dur_s = (cur_state == SixPondPondSideState::LeftPool && !force_strong) ? 0.105 : 0.145;
+            out.settle_s = 0.034;
+            return out;
+        }
+        if (!station_pivoted) {
+            out.should_pivot = true;
+            out.angle_rad = std::clamp(raw_ang, -0.60 * kPiLocal, -0.52 * kPiLocal);
+            out.mag = 0.56;
+            out.dur_s = 0.090;
+            out.settle_s = 0.030;
+            return out;
+        }
+        const double desired_ang = std::clamp(raw_ang, -0.62 * kPiLocal, -0.50 * kPiLocal);
+        if (std::abs(desired_ang - last_pivot_ang) <= 0.40) {
+            return out;
+        }
+        out.should_pivot = true;
+        out.angle_rad = desired_ang;
+        out.mag = 0.55;
+        out.dur_s = 0.105;
+        out.settle_s = 0.030;
+        return out;
+    }
 
     if (left_pool) {
         // 方案 A Stage A8f（171 竿全历史 A3/B3 控制变量统计铁证）：
@@ -637,33 +701,92 @@ struct SixPondPivotPlan {
     }
 
     if (right_pool && yaw_bias_deg > 5.0) {
-        const bool need_open_water = (!station_pivoted || pool_changed || force_strong);
-        const double lo_ang = need_open_water ? (-0.41 * kPiLocal) : (-0.52 * kPiLocal);
-        const double hi_ang = -0.37 * kPiLocal;
-        const double desired_ang = std::clamp(raw_ang, lo_ang, hi_ang);
-        if (!force_strong && cur_state == SixPondPondSideState::RightPool37 &&
-            std::abs(desired_ang - last_pivot_ang) <= 0.42) {
+        // R26/R39：右池 +37° 三态分流 + 顺步道 L 型微转；
+        // R38 视频 02:42–02:47 实锤：+37° 左隔堤位于 -127°、南岸位于 -37°，原 -0.63π (-113.4°) 95ms 离左隔堤仅 13.6° 且时长不足，
+        // 导致未转完面朝东岸撞红或转过头面朝左隔堤撞红！二段/钓获后统一改对角平分线 -0.55π (-99°, [-0.58π, -0.50π]) 且加长至 135..145ms。
+        if (cur_state != SixPondPondSideState::RightPool37 || pool_changed || force_strong) {
+            // R31/R39/R42 视觉闭环与防顶东墙：
+            // 1) 脚位已彻底脱隔堤尖角 (>=50px) 且贴水沿 (<=26px) 跳过右滑；
+            // 2) R41 视频 01:33 & 02:21.5 实锤：已在 RightPool37 强重试时再按 -45° 右滑 185ms 会把角色死顶进 A2/B2 东角硬墙，
+            //    既触发东墙 start_red 又触发游戏防穿墙镜头自动右甩 +53°！已在 RightPool37 强重试禁止继续右滑，直接朝 -0.58π 正对池心！
+            if ((!force_strong && shore.valid &&
+                 shore.div_clear_720 >= 50.0 &&
+                 shore.d_curb_720 >= 0.0 && shore.d_curb_720 <= 26.0) ||
+                (force_strong && cur_state == SixPondPondSideState::RightPool37)) {
+                out.should_pivot = true;
+                out.angle_rad = force_strong ? (-0.58 * kPiLocal) : (-0.55 * kPiLocal);
+                out.mag = force_strong ? 0.64 : 0.60;
+                out.dur_s = force_strong ? 0.165 : 0.120;
+                out.settle_s = 0.036;
+                out.has_face_tap = false;
+                return out;
+            }
+            // 态 1：需右跨脱隔堤（首次入池 / 换池），执行顺步道 L 型两段微转（R42: LeftPool->RightPool37 收至 245ms 落南岸中段防顶东角）。
+            out.should_pivot = true;
+            out.angle_rad = -0.25 * kPiLocal;
+            out.mag = 0.72;
+            if (cur_state == SixPondPondSideState::LeftPool ||
+                cur_state == SixPondPondSideState::LeftPool37) {
+                out.dur_s = 0.245;
+            } else {
+                out.dur_s = 0.215;
+            }
+            out.has_face_tap = true;
+            out.face_angle_rad = force_strong
+                                     ? (-0.55 * kPiLocal)
+                                     : std::clamp(raw_ang, -0.58 * kPiLocal, -0.50 * kPiLocal);
+            out.face_mag = 0.60;
+            out.face_dur_s = 0.145;
+            out.settle_s = 0.040;
+            return out;
+        }
+        if (!station_pivoted) {
+            // 态 2：同池 +37° 刚钓获后防庆祝 180° 背身未转完，原地 135ms@0.60 朝角平分线 [-0.58π, -0.50π] 彻底转正面水并轻贴水沿。
+            out.should_pivot = true;
+            out.angle_rad = std::clamp(raw_ang, -0.58 * kPiLocal, -0.50 * kPiLocal);
+            out.mag = 0.60;
+            out.dur_s = 0.135;
+            out.settle_s = 0.036;
+            out.has_face_tap = false;
+            return out;
+        }
+        // 态 3：同池已对正续钓，角度差 <=0.42 rad 直接 0ms 跳过，否则轻微转正。
+        const double desired_ang = std::clamp(raw_ang, -0.58 * kPiLocal, -0.50 * kPiLocal);
+        if (std::abs(desired_ang - last_pivot_ang) <= 0.42) {
             return out;
         }
         out.should_pivot = true;
         out.angle_rad = desired_ang;
-        out.mag = need_open_water ? 0.64 : 0.58;
-        out.dur_s = need_open_water ? 0.220 : 0.155;
-        out.settle_s = need_open_water ? 0.045 : 0.032;
+        out.mag = 0.58;
+        out.dur_s = 0.115;
+        out.settle_s = 0.032;
+        out.has_face_tap = false;
         return out;
     }
 
     if (right_pool) {
-        // 闭环隔堤分流（根治 v3_r17 Center→A2 外墙连红 与 a1_v040 Fail #4 左偏砖角红球）：
-        // - 脚位已在隔堤右侧 (>=20px)：角色本就面对 A2/B2，严禁 -45° 横跨撞右外墙，改为朝右池水心正北偏东微对正；
+        // R37 闭环隔堤分流（恢复 R8/GX-1 A2 18/18=100% 稳态包络，彻底移除把角色顶入 curb=12px 连触 start_red 的 step_up_to_curb）：
+        // - 脚位已在隔堤右侧 (>=20px)：常规保持 [-0.46π, -0.34π]@0.56/135ms（已到位 <=0.48 rad 直接 0ms 免转）；
+        //   若强重试时视觉实测已贴近南岸/隔堤角 (d_curb <= 24px)，改沿步道偏东北 [-0.36π, -0.28π] 脱角，严禁继续正北撞坎；
         // - 脚位仍在隔堤左侧或骑线 (<20px)：按偏移量跨过隔堤进入右池开阔正前。
         const bool already_right_of_div = divider_x_720.has_value() && (feet_right_of_div >= 20.0);
+        const bool jammed_near_curb =
+            already_right_of_div && force_strong && shore.valid &&
+            (shore.d_curb_720 >= 0.0 && shore.d_curb_720 <= 24.0);
         const bool cross_right_unbiased = (!station_pivoted || pool_changed || force_strong);
         double lo_ang = cross_right_unbiased ? (-0.34 * kPiLocal) : (-0.42 * kPiLocal);
         double hi_ang = cross_right_unbiased ? (-0.25 * kPiLocal) : (-0.22 * kPiLocal);
         if (already_right_of_div) {
-            lo_ang = -0.46 * kPiLocal;
-            hi_ang = -0.34 * kPiLocal;
+            if (jammed_near_curb) {
+                lo_ang = -0.36 * kPiLocal;
+                hi_ang = -0.28 * kPiLocal;
+            } else if (force_strong) {
+                lo_ang = -0.46 * kPiLocal;
+                hi_ang = -0.36 * kPiLocal;
+            } else {
+                lo_ang = -0.46 * kPiLocal;
+                hi_ang = -0.34 * kPiLocal;
+            }
         }
         const double ref_ang = (already_right_of_div && pool_box.valid)
                                    ? std::atan2(pool_box.cy - feet_y_720, pool_box.cx - feet_x_720)
@@ -677,8 +800,16 @@ struct SixPondPivotPlan {
         out.should_pivot = true;
         out.angle_rad = desired_ang;
         if (already_right_of_div) {
-            out.mag = force_strong ? 0.60 : 0.56;
-            out.dur_s = force_strong ? 0.165 : 0.135;
+            if (jammed_near_curb) {
+                out.mag = 0.60;
+                out.dur_s = 0.155;
+            } else if (force_strong) {
+                out.mag = 0.60;
+                out.dur_s = 0.165;
+            } else {
+                out.mag = 0.56;
+                out.dur_s = 0.135;
+            }
             out.settle_s = 0.030;
         } else if (cross_right_unbiased) {
             const double deficit = divider_x_720.has_value() ? std::max(0.0, 20.0 - feet_right_of_div) : 0.0;
@@ -693,15 +824,11 @@ struct SixPondPivotPlan {
         return out;
     }
 
-    // 单池（A1/B1）：沿用实测最稳包络，强重试对准 SDF 开阔水心脱角，同半区宽容差免冗余微转。
+    // 单池（A1/B1）：R39/R42（R41 视频 00:50 & 03:14 B1 实锤）：-136.8° (-0.76π) 仍沿东岸贴墙触发 start_red，
+    // 而 -148°..-151° (-0.83π) 100% 池心出白圈！常规与强重试统一收口上限至 <= -0.83π (-149.4°)，首抛即直面池心。
     const bool single_east_fish = single_pool && target_x_720 >= 460.0;
-    const bool single_far_ne_fish = single_east_fish && target_y_720 < 205.0;
-    const double lo_ang = -0.80 * kPiLocal;
-    const double hi_ang = force_strong
-                              ? (-0.767 * kPiLocal)
-                              : (single_far_ne_fish
-                                     ? (-0.68 * kPiLocal)
-                                     : (single_east_fish ? (-0.63 * kPiLocal) : (-0.755 * kPiLocal)));
+    const double lo_ang = force_strong ? (-0.90 * kPiLocal) : (-0.88 * kPiLocal);
+    const double hi_ang = -0.83 * kPiLocal;
     const double desired_ang = std::clamp(raw_ang, lo_ang, hi_ang);
     const bool prev_east = (last_target_x_720 >= 460.0);
     if (!force_strong && cur_state == SixPondPondSideState::SinglePool &&
@@ -712,7 +839,7 @@ struct SixPondPivotPlan {
     out.should_pivot = true;
     out.angle_rad = desired_ang;
     out.mag = 0.62;
-    out.dur_s = (single_far_left && !force_strong) ? 0.135 : 0.185;
+    out.dur_s = force_strong ? 0.165 : (single_far_left ? 0.135 : 0.185);
     out.settle_s = 0.042;
     return out;
 }
@@ -797,6 +924,35 @@ struct PolarShiftResult {
 
 // 实时计算 320x180 水域掩膜欧氏近似距离场（EDT/SDF）。
 [[nodiscard]] SixPondWaterSdf compute_water_sdf_small(const ImageView& water_mask) noexcept;
+
+// Phase 1：实时计算 320x180 干地欧氏近似距离场（Dry-SDF，单帧 CPU <0.3ms）：
+// 水像素、底部 HUD 区（y >= 0.88 * kH）及画面最外 2px 边界距离为 0，其余干地返回到最近水/底边的 720p 像素距离。
+[[nodiscard]] SixPondWaterSdf compute_dry_sdf_small(const ImageView& water_mask_small) noexcept;
+
+struct SixPondDryCancelPlan {
+    bool valid = false;
+    Point primary_pt{};
+    bool has_secondary = false;
+    Point secondary_pt{};
+    double primary_clearance_720 = 0.0;
+};
+
+// 基于 Dry-SDF 规划全局最优/次优干撤摇杆点：在可达摇杆圆内采样 16 方向 × 4 幅度及关键锚点，
+// 优先以出圈点 p0_720 为绝对锚点评估 ±20% 增益鲁棒区最小干地余量（>=24px），免疫 out_of_range 饱和失真。
+[[nodiscard]] SixPondDryCancelPlan plan_dry_sdf_cancel_targets(
+    const SixPondWaterSdf& dry_sdf,
+    Point bobber_720,
+    double cur_sx_720,
+    double cur_sy_720,
+    const SixPondFlickGain& live_gain,
+    Point cast_pt,
+    int drag_x0,
+    int drag_y0,
+    int drag_x1,
+    int drag_y1,
+    double s,
+    double max_r_720,
+    std::optional<Point> p0_720 = std::nullopt) noexcept;
 
 // 基于实时水掩膜拓扑构建防隔堤干岸撤竿掩膜（320x180）：桥接双池间窄干隔堤并屏蔽上半区狭缝，
 // 仅保留脚下与外侧宽阔安全干步道供 cancel_cast 一步直拉，杜绝跨隔堤落水空收竿（act_fish=1）。

@@ -204,6 +204,7 @@
       "auto_refill_food_bag": false,
       "travel_food": true,
       "six_pond_turbo_v4": true,
+      "six_pond_aim_judgements": 2,
       "cast_strategy": "v040_adaptive",
       "target_quality": "all",
       "fast_aim": true,

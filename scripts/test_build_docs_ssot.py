@@ -287,7 +287,7 @@ class BuildDocsSsotTests(unittest.TestCase):
             help_obj = json.loads(help_raw)
             self.assertEqual(1, help_obj["schema_version"])
             self.assertEqual(65, help_obj["counts"]["tasks"])
-            self.assertEqual(442, help_obj["counts"]["options"])
+            self.assertEqual(443, help_obj["counts"]["options"])
             self.assertEqual(8, help_obj["counts"]["groups"])
             self.assertEqual(9, help_obj["counts"]["presets"])
             self.assertEqual(87, help_obj["counts"]["observability_errors"])

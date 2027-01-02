@@ -1135,6 +1135,10 @@
       "label": "Enable Six-Pond 4.0 Turbo Cast",
       "description": "On by default: uses the six-pond 4.0 zero-calibration cast and concurrent station-shift profile (pre-biased right-pond camera, micro-turn alignment, and cropped shadow detection), overriding Cast Strategy below."
     },
+    "SixPond_AimJudgements": {
+      "label": "Six-Pond Aim Judgement Steps",
+      "description": "Applies only when Six-Pond 4.0 Turbo Cast is enabled: limits aiming to a fixed number of clean coarse steps (default 2, preventing micro-step jitter); choose Auto Fallback to restore the original 4.0 adaptive strategy."
+    },
     "SixPond_CastStrategy": {
       "label": "Six-Pond Cast Strategy",
       "description": "Defaults to 4.0 All-Day Adaptive casting; Predictive Flick, Center Recheck, and Adaptive Flick 2.0 are also available."
@@ -2171,6 +2175,7 @@
     "150% 及以上（默认）": "150% or Higher (Default)",
     "180 分钟（3 小时）": "180 min (3 hr)",
     "2 - 较快": "2 - Fast",
+    "2 次判定（默认，极速两段甩杆）": "2 Judgements (Default, Fast Two-Step Flick)",
     "20 个": "20 Meteors",
     "20 次": "20 Rounds",
     "20 轮": "20 Rounds",
@@ -2182,11 +2187,13 @@
     "3 - 极速": "3 - Turbo",
     "3 分钟": "3 min",
     "3 格 / 批（默认）": "3 Cells / Batch (Default)",
+    "3 次判定（允许 1 次额外大步修正）": "3 Judgements (1 Extra Coarse Correction)",
     "30 分钟": "30 min",
     "30 分钟（推荐）": "30 min (Recommended)",
     "30 分钟（默认）": "30 min (Default)",
     "30 轮": "30 Rounds",
     "3★ 及以下（全部星级）": "3-Star & Below (All Stars)",
+    "4 次判定（允许 2 次额外大步修正）": "4 Judgements (2 Extra Coarse Corrections)",
     "4.0 全时段自适应（默认）": "4.0 All-Day Adaptive (Default)",
     "45 分钟": "45 min",
     "5 分钟（默认）": "5 min (Default)",
@@ -2499,6 +2506,7 @@
     "耕种土路 + 绿茵场白线（推荐）": "Tilled Dirt + Pitch White Line (Recommended)",
     "肉饼蒸蛋（默认）": "Steamed Eggs with Meat Patty (Default)",
     "自动全分类回退（推荐：按友邻偏好优先检索，涵盖家具/服装/其他）": "Auto All-Tab Fallback (Recommended: Preference-Ranked)",
+    "自动回退（沿用原有 4.0 自适应）": "Auto Fallback (Original 4.0 Adaptive)",
     "自动定位（先检面前或对话中，未找到再寻路）": "Auto-Locate (Check Nearby First, Then Pathfind)",
     "自动寻路到海边（配合一键海钓）": "Navigate to Coastline",
     "自动按方案摆阵（默认）": "Auto-Place Layout Plan (Default)",

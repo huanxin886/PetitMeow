@@ -419,6 +419,7 @@ add_library(petit_tasks STATIC
     src/tasks/fishing/coastal/coastal_micro_runner.cpp
     src/tasks/fishing/six_pond/six_pond_vision.cpp
     src/tasks/fishing/six_pond/six_pond_calibration.cpp
+    src/tasks/fishing/six_pond/six_pond_turbo_cast.cpp
     src/tasks/fishing/six_pond/six_pond_session.cpp
 
     # Domain 3: routine（日常领取/图鉴同步/星码拜访/足迹/收获目录与 UID）
