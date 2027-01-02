@@ -115,5 +115,14 @@
       "enable_rhythm_audio": true
     },
     "timeout": 14400000
+  },
+  "PetitMusicPlay": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitMusicPlay",
+    "custom_action_param": {
+      "plan_json": ""
+    },
+    "timeout": 600000
   }
 }

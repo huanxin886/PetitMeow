@@ -66,10 +66,12 @@ EXPECTED_NEW = {
     "PetitCoastalPickup",
     "PetitCustomSequence",
     "PetitRhythmChallenge",
+    "PetitMusicPlay",
     "PetitAutoWoodcutting",
     "PetitWoodcutPickup",
     "PetitIslandMapInit",
     "PetitIslandMapUpdate",
+    "PetitIslandHdStitch",
     "PetitAutoFlowerPicking",
     "PetitFlowerPlacement",
 }
@@ -93,7 +95,9 @@ EXPECTED_ADDED_TASKS = {
     "PetitGlenSellDishes",
     "PetitStaminaResupply",
     "PetitRhythmChallenge",
+    "PetitMusicPlay",
     "PetitWoodcutPickup",
+    "PetitIslandHdStitch",
     "PetitAutoFlowerPicking",
     "PetitFlowerPlacement",
     "PetitSixPondFishing",
@@ -163,10 +167,12 @@ EXPECTED_GROUP_TASKS: dict[str, list[str]] = {
         "PetitCraftQueue",
         "PetitAutoRhythm",
         "PetitRhythmChallenge",
+        "PetitMusicPlay",
     ],
     "mapping": [
         "PetitIslandMapInit",
         "PetitIslandMapUpdate",
+        "PetitIslandHdStitch",
         "PetitPlanetBlueprintBuild",
         "PetitAutoNavigate",
         "PetitAutoRecovery",
@@ -504,6 +510,12 @@ EXPECTED_ADDED_OPTIONS = {
     "RecipeExplore_ConfirmRare",
     "RecipeExplore_Rescan",
     "RecipeExplore_PlanJson",
+    # Wave 5：自动音乐工作台、全岛高清仅拼图与砍树移步顺手拾取选项
+    "MusicPlay_PlanJson",
+    "HdStitch_Mode",
+    "HdStitch_SouthEdgeSupplement",
+    "HdStitch_ShareQualityTelemetry",
+    "Wood_PickupOnMove",
 }
 
 
@@ -566,7 +578,8 @@ class TestBuildInterfaceJson(unittest.TestCase):
         self.assertEqual(len(welcome), 3)
         self.assertEqual(welcome[0], self.baseline["welcome"][0])
         self.assertTrue(welcome[1].startswith("## 独立开源与隐私声明\n"))
-        self.assertIn("63 项任务", welcome[1])
+        self.assertIn("65 项任务", welcome[1])
+        self.assertIn("9 套一键预设", welcome[1])
         self.assertNotIn("37 项任务", welcome[1])
         self.assertIn("基于电脑版 MaaPetit", welcome[1])
         self.assertIn("Aliothmoon", welcome[1])
@@ -604,12 +617,12 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 63, "groups": 8, "presets": 8, "options": 436})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 65, "groups": 8, "presets": 9, "options": 441})
 
-        # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
+        # 9 套预设：未变更 2 套与基线完全相等，新增 AutoCook 预设，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
         disk_presets = {p["name"]: p for p in self.disk_data["preset"]}
-        self.assertEqual(list(disk_presets.keys()), list(base_presets.keys()))
+        self.assertEqual(list(disk_presets.keys()), list(base_presets.keys()) + ["AutoCook"])
         for pname in ("DailyClaims", "ExplorationFull"):
             self.assertEqual(disk_presets[pname], base_presets[pname], f"预设 {pname} 发生意外变更")
         self.assertEqual(disk_presets["FixedFishing"]["task"][0]["option"]["Fishing_UseKnockAudio"], "on")
@@ -637,10 +650,20 @@ class TestBuildInterfaceJson(unittest.TestCase):
         wood_preset_opt = disk_presets["AutoWoodcutting"]["task"][0]["option"]
         self.assertEqual(wood_preset_opt["Wood_RouteStyle"], "white_line")
         self.assertEqual(wood_preset_opt["Wood_SunHours"], {"sunrise": "07:00", "sunset": "16:00"})
+        self.assertEqual(wood_preset_opt["Wood_PickupOnMove"], "off")
+        wood_preset_tasks = [t["name"] for t in disk_presets["AutoWoodcutting"]["task"]]
+        self.assertEqual(wood_preset_tasks, ["PetitAutoWoodcutting", "PetitWoodcutPickup", "PetitStopApp"])
+        self.assertFalse(disk_presets["AutoWoodcutting"]["task"][1]["enabled"])
+        cook_preset_tasks = disk_presets["AutoCook"]["task"]
+        self.assertEqual([t["name"] for t in cook_preset_tasks], ["PetitAutoCooking", "PetitStopApp"])
+        self.assertTrue(cook_preset_tasks[0]["enabled"])
+        self.assertFalse(cook_preset_tasks[1]["enabled"])
+        self.assertEqual(cook_preset_tasks[0]["option"]["Cooking_Mode"], "auto_cook")
+        self.assertEqual(cook_preset_tasks[0]["option"]["Cooking_MaxBatch"], "Yes")
 
     def test_top_level_description_whitelisted_update(self) -> None:
         new_desc = self.disk_data["description"]
-        self.assertIn("共 63 项任务", new_desc)
+        self.assertIn("共 65 项任务", new_desc)
         self.assertIn("8 类分组", new_desc)
         self.assertNotIn("共 32 项任务", new_desc)
         self.assertNotIn("共 42 项任务", new_desc)
@@ -652,7 +675,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 436)
+        self.assertEqual(len(disk_opts), 441)
 
         # 清理失效 v4/v6 模型后，PondFish_LineModel 仅保留 v7 与纯视觉 cv
         pond_lm_cases = {c["name"]: c for c in disk_opts["PondFish_LineModel"]["cases"]}
@@ -915,7 +938,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         wood_cases = {c["name"]: c for c in wood_route["cases"]}
         self.assertEqual(
             wood_cases["white_line"]["option"],
-            ["Wood_LineWalk", "Wood_HoldChopSeconds", "Wood_AutoPickup", "Wood_AutoEat"],
+            ["Wood_LineWalk", "Wood_HoldChopSeconds", "Wood_AutoPickup", "Wood_PickupOnMove", "Wood_AutoEat"],
         )
         self.assertEqual(
             wood_cases["white_line"]["pipeline_override"],
@@ -963,6 +986,18 @@ class TestBuildInterfaceJson(unittest.TestCase):
             },
         )
         self.assertEqual(disk_opts["Wood_AutoPickup"]["default_case"], "on")
+        self.assertEqual(disk_opts["Wood_PickupOnMove"]["default_case"], "off")
+        self.assertEqual(
+            {
+                c["name"]: c["pipeline_override"]["PetitAutoWoodcutting"]["custom_action_param"]["pickup_on_move"]
+                for c in disk_opts["Wood_PickupOnMove"]["cases"]
+            },
+            {"off": False, "on": True},
+        )
+        self.assertEqual(disk_opts["HdStitch_Mode"]["default_case"], "hd_drag")
+        self.assertEqual(disk_opts["HdStitch_SouthEdgeSupplement"]["default_case"], "on")
+        self.assertEqual(disk_opts["HdStitch_ShareQualityTelemetry"]["default_case"], "off")
+        self.assertEqual(disk_opts["MusicPlay_PlanJson"]["inputs"][0]["name"], "plan_json")
         self.assertEqual(disk_opts["Wood_OrchardHeading"]["default_case"], "north")
         self.assertEqual(disk_opts["Wood_OrchardFast"]["default_case"], "off")
         self.assertEqual(disk_opts["Wood_LowAnglePitchU"]["inputs"][0]["pipeline_type"], "string")
@@ -1068,7 +1103,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_by_name = {t["name"]: t for t in base_tasks}
         new_tasks = self.disk_data["task"]
         self.assertEqual(len(base_tasks), 37)
-        self.assertEqual(len(new_tasks), 63)
+        self.assertEqual(len(new_tasks), 65)
         self.assertEqual(set(base_by_name.keys()) - {t["name"] for t in new_tasks}, EXPECTED_REMOVED_TASKS)
         self.assertEqual({t["name"] for t in new_tasks} - set(base_by_name.keys()), EXPECTED_ADDED_TASKS)
 
@@ -1107,7 +1142,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     reverted["label"] = old_lbl
                 self.assertEqual(reverted, base_t, f"未迁移基线任务 {name} 发生意外漂移")
 
-        self.assertEqual(maturity_counts, {"stable": 27, "new": 26, "experimental": 10})
+        self.assertEqual(maturity_counts, {"stable": 27, "new": 28, "experimental": 10})
 
         # 校验 PetitFixedFishing / PetitAutoReel 文案统一为「黄钩咬钩图标」，且 PetitAutoReel 其余字段与基线一致
         tasks_by_name = {t["name"]: t for t in new_tasks}
@@ -1225,6 +1260,13 @@ class TestBuildInterfaceJson(unittest.TestCase):
             "PetitCraftQueue": ("crafting", "new", None, ["CraftQueue_PlanJson"]),
             "PetitWoodcutPickup": ("gathering", "new", None, ["WoodcutPickup_WalkMode", "WoodcutPickup_MaxMinutes"]),
             "PetitRhythmChallenge": ("crafting", "new", None, ["RhythmChallenge_Rounds", "RhythmChallenge_Interval"]),
+            "PetitMusicPlay": ("crafting", "new", "自动音乐演奏", ["MusicPlay_PlanJson"]),
+            "PetitIslandHdStitch": (
+                "mapping",
+                "new",
+                "全岛高清仅拼图",
+                ["HdStitch_Mode", "HdStitch_SouthEdgeSupplement", "HdStitch_ShareQualityTelemetry"],
+            ),
             "PetitAutoFlowerPicking": (
                 "gathering",
                 "new",

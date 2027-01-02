@@ -14,8 +14,8 @@ namespace {
 using petit::common::TaskDescriptor;
 using petit::common::TaskMaturity;
 
-// 编译期守门：锁定 63 项表大小与核心字符串转换常量表达式能力。
-static_assert(petit::common::kTaskDescriptors.size() == 63u, "任务表必须精确包含 63 项任务");
+// 编译期守门：锁定 65 项表大小与核心字符串转换常量表达式能力。
+static_assert(petit::common::kTaskDescriptors.size() == 65u, "任务表必须精确包含 65 项任务");
 static_assert(petit::common::to_string(TaskMaturity::Stable) == "stable");
 static_assert(petit::common::to_string(TaskMaturity::New) == "new");
 static_assert(petit::common::to_string(TaskMaturity::Experimental) == "experimental");
@@ -78,6 +78,14 @@ static_assert(petit::common::find_task_descriptor_for_action("maapetit.shop_item
 static_assert(petit::common::find_task_descriptor_for_action("maapetit.shop_item_scan")->domain == "craft_shop");
 static_assert(petit::common::find_task_descriptor("PetitStaminaResupply")->domain == "craft_shop");
 static_assert(petit::common::find_task_descriptor("PetitRhythmChallenge")->domain == "explore");
+static_assert(petit::common::find_task_descriptor("PetitMusicPlay") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitMusicPlay")->domain == "explore");
+static_assert(petit::common::find_task_descriptor("PetitMusicPlay")->maturity == TaskMaturity::New);
+static_assert(petit::common::find_task_descriptor_for_action("maapetit.music_play") != nullptr);
+static_assert(petit::common::find_task_descriptor_for_action("maapetit.music_play")->name == "PetitMusicPlay");
+static_assert(petit::common::find_task_descriptor("PetitIslandHdStitch") != nullptr);
+static_assert(petit::common::find_task_descriptor("PetitIslandHdStitch")->domain == "nav");
+static_assert(petit::common::find_task_descriptor("PetitIslandHdStitch")->maturity == TaskMaturity::New);
 static_assert(petit::common::find_task_descriptor("PetitUnknownTask") == nullptr);
 
 int g_failures = 0;
@@ -136,9 +144,9 @@ void test_descriptor_table_integrity_and_distribution() {
         }
     }
 
-    expect_true(seen_names.size() == 63u, "exactly 63 unique tasks");
+    expect_true(seen_names.size() == 65u, "exactly 65 unique tasks");
     expect_true(stable_count == 27, "exactly 27 stable tasks");
-    expect_true(new_count == 26, "exactly 26 new tasks");
+    expect_true(new_count == 28, "exactly 28 new tasks");
     expect_true(exp_count == 10, "exactly 10 experimental tasks");
 
     const std::set<std::string_view> expected_exp = {
@@ -174,25 +182,27 @@ void test_descriptor_table_integrity_and_distribution() {
         "PetitCoastalPickup",
         "PetitCustomSequence",
         "PetitRhythmChallenge",
+        "PetitMusicPlay",
         "PetitAutoWoodcutting",
         "PetitWoodcutPickup",
         "PetitIslandMapInit",
         "PetitIslandMapUpdate",
+        "PetitIslandHdStitch",
         "PetitAutoFlowerPicking",
         "PetitFlowerPlacement",
     };
     expect_true(exp_names == expected_exp, "experimental task set matches 9-task table");
     expect_true(new_names == expected_new, "new task set matches 14-task table");
 
-    // 9 业务域精确计数（与 63 任务模块化域对齐）
+    // 9 业务域精确计数（与 65 任务模块化域对齐）
     const std::map<std::string_view, int> expected_domains = {
         {"lifecycle", 4},
         {"fishing", 7},
         {"routine", 22},
         {"craft_shop", 12},
-        {"explore", 11},
+        {"explore", 12},
         {"woodcutting", 2},
-        {"nav", 2},
+        {"nav", 3},
         {"blueprint", 1},
         {"flower", 2},
     };
@@ -317,6 +327,6 @@ int main() {
         std::cerr << "[FAIL] test_m5_task_descriptor: " << g_failures << " failure(s)\n";
         return 1;
     }
-    std::cout << "[PASS] test_m5_task_descriptor: 63 descriptors (27 stable / 26 new / 10 experimental) verified\n";
+    std::cout << "[PASS] test_m5_task_descriptor: 65 descriptors (27 stable / 28 new / 10 experimental) verified\n";
     return 0;
 }

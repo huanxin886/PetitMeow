@@ -746,6 +746,7 @@ AutoWoodcuttingConfig AutoWoodcuttingConfig::from_json(std::string_view json_tex
         }
     }
     if (const auto* f = o.find("auto_pickup")) c.auto_pickup = f->as_bool(c.auto_pickup);
+    if (const auto* f = o.find("pickup_on_move")) c.pickup_on_move = f->as_bool(c.pickup_on_move);
     if (const auto* f = o.find("auto_eat")) c.auto_eat = f->as_bool(c.auto_eat);
     if (const auto* f = o.find("nav_timeout_per_tree_s")) {
         c.nav_timeout_per_tree_s = std::clamp(f->as_double(c.nav_timeout_per_tree_s), 5.0, 180.0);

@@ -43,5 +43,24 @@
       "MapUpdate_ManualZoomGraceS",
       "MapUpdate_SaveDebugTiles"
     ]
+  },
+  {
+    "name": "PetitIslandHdStitch",
+    "entry": "PetitIslandHdStitch",
+    "label": "全岛高清仅拼图",
+    "description": "独立生成最大倍率全岛高清透明 PNG 拼图并保存至本地相册（支持 1:1 原始像素浏览与批量导出），自动双区涂黑 UID，绝不读写或修改既有岛屿地形导航缓存。",
+    "group": [
+      "mapping"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "HdStitch_Mode",
+      "HdStitch_SouthEdgeSupplement",
+      "HdStitch_ShareQualityTelemetry"
+    ]
   }
 ]

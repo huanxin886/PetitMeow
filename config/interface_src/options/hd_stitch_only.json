@@ -1,0 +1,60 @@
+{
+  "HdStitch_Mode": {
+    "$kind": "select",
+    "label": "全岛拼图扫描模式",
+    "description": "仅生成独立高清全岛拼图并存入本地相册，绝不读写或修改岛屿地形导航缓存。默认「高清拖扫」启用最大倍率与错列折返；「平面网格」开启区域负荷网格逐行平移。",
+    "node": "PetitIslandHdStitch",
+    "param": "stitch_mode",
+    "default_case": "hd_drag",
+    "cases": [
+      {
+        "name": "hd_drag",
+        "label": "高清拖扫（默认 · 最大倍率错列折返）"
+      },
+      {
+        "name": "planar_grid",
+        "label": "平面网格（开启区域负荷网格逐行平移）"
+      }
+    ]
+  },
+  "HdStitch_SouthEdgeSupplement": {
+    "$kind": "switch",
+    "label": "南缘高重叠补采",
+    "description": "沿岛屿南缘物理边界额外高重叠补扫，防止南侧栈桥与海岸在最终拼图中截断（默认开启）。",
+    "node": "PetitIslandHdStitch",
+    "param": "enable_south_edge_supplement",
+    "names": [
+      "on",
+      "off"
+    ],
+    "values": [
+      true,
+      false
+    ],
+    "default": "on",
+    "labels": [
+      "开启（推荐）",
+      "关闭"
+    ]
+  },
+  "HdStitch_ShareQualityTelemetry": {
+    "$kind": "switch",
+    "label": "上报拼图质量摘要（默认关闭）",
+    "description": "默认严格关闭。仅在显式开启时发出不含任何账号或图片隐私的配准残差与瓦片数诊断摘要。",
+    "node": "PetitIslandHdStitch",
+    "param": "share_quality_telemetry",
+    "names": [
+      "off",
+      "on"
+    ],
+    "values": [
+      false,
+      true
+    ],
+    "default": "off",
+    "labels": [
+      "关闭（默认）",
+      "开启"
+    ]
+  }
+}

@@ -58,6 +58,7 @@ object PetitTaskDependencyRegistry {
         "PetitAutoNavigate",
         "PetitIslandMapInit",
         "PetitIslandMapUpdate",
+        "PetitIslandHdStitch",
         "PetitAutoWoodcutting",
         "PetitWoodcutPickup",
         "PetitAutoFlowerPicking",
@@ -76,6 +77,8 @@ object PetitTaskDependencyRegistry {
         "PetitCraftQueue",
         // auto_open_backpack=false 时在已打开的背包面板直接启动（遮挡主世界 HUD），与 PetitAutoCooking 同理跳过实时主世界探针防死锁。
         "PetitBackpackScan",
+        // 乐器演奏在已打开 7 音阶乐器键位面板时直接启动（可能遮挡主世界 HUD），跳过实时主世界探针防死锁。
+        "PetitMusicPlay",
         "PetitAutoRecovery",
     )
 

@@ -341,7 +341,16 @@
             "hold_chop_seconds": "3.5"
           },
           "Wood_AutoPickup": "on",
+          "Wood_PickupOnMove": "off",
           "Wood_AutoEat": "on"
+        }
+      },
+      {
+        "name": "PetitWoodcutPickup",
+        "enabled": false,
+        "option": {
+          "WoodcutPickup_WalkMode": "forward",
+          "WoodcutPickup_MaxMinutes": "30"
         }
       },
       {
@@ -373,6 +382,38 @@
           "PondFish_RouteMaterial": "white_line",
           "PondFish_SunHours": {
             "sun_hours": "07:00-16:00"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "AutoCook",
+    "label": "自动做菜",
+    "description": "在灶台界面主动连续做菜（默认自动拉满 5 份、蓝色及以下品质守卫、跳过动画与自动确认出锅）；关闭游戏默认取消勾选。",
+    "controller": [
+      "petit_android"
+    ],
+    "task": [
+      {
+        "name": "PetitAutoCooking",
+        "enabled": true,
+        "option": {
+          "Cooking_Mode": "auto_cook",
+          "Cooking_MaxQuality": "blue",
+          "Cooking_MaxBatch": "Yes",
+          "Cooking_MaxRounds": "unlimited",
+          "Cooking_StopWhenDailyFull": "No",
+          "Cooking_SkipAnimation": "on",
+          "Cooking_AutoConfirm": "on"
+        }
+      },
+      {
+        "name": "PetitStopApp",
+        "enabled": false,
+        "option": {
+          "StopApp_Package": {
+            "package": "com.miHoYo.Planet"
           }
         }
       }

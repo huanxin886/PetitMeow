@@ -162,21 +162,21 @@ class TaskMaturityAndGuardrailTest {
         )
 
         val def = ready.definition
-        assertEquals(63, def.tasks.size)
+        assertEquals(65, def.tasks.size)
         assertEquals(8, def.groups.size)
         assertEquals(
             listOf("game_control", "routine", "periodic", "gathering", "crafting", "mapping", "assist", "developer"),
             def.groups.map { it.name },
         )
         assertTrue(
-            "Expected top-level description to mention 63 tasks, got: ${def.metadata.description}",
-            def.metadata.description.orEmpty().contains("63"),
+            "Expected top-level description to mention 65 tasks, got: ${def.metadata.description}",
+            def.metadata.description.orEmpty().contains("65"),
         )
 
         val counts = countTaskMaturities(def.tasks.map { it.maturity })
-        assertEquals(63, counts.total)
+        assertEquals(65, counts.total)
         assertEquals(27, counts.stable)
-        assertEquals(26, counts.newCount)
+        assertEquals(28, counts.newCount)
         assertEquals(10, counts.experimental)
 
         val expectedNew = setOf(
@@ -200,10 +200,12 @@ class TaskMaturityAndGuardrailTest {
             "PetitCoastalPickup",
             "PetitCustomSequence",
             "PetitRhythmChallenge",
+            "PetitMusicPlay",
             "PetitAutoWoodcutting",
             "PetitWoodcutPickup",
             "PetitIslandMapInit",
             "PetitIslandMapUpdate",
+            "PetitIslandHdStitch",
             "PetitAutoFlowerPicking",
             "PetitFlowerPlacement",
         )
@@ -268,6 +270,7 @@ class TaskMaturityAndGuardrailTest {
                 "PetitCraftQueue",
                 "PetitAutoRhythm",
                 "PetitRhythmChallenge",
+                "PetitMusicPlay",
             ),
             tasksByGroup["crafting"],
         )
@@ -275,6 +278,7 @@ class TaskMaturityAndGuardrailTest {
             setOf(
                 "PetitIslandMapInit",
                 "PetitIslandMapUpdate",
+                "PetitIslandHdStitch",
                 "PetitPlanetBlueprintBuild",
                 "PetitAutoNavigate",
                 "PetitAutoRecovery",
@@ -568,8 +572,12 @@ class TaskMaturityAndGuardrailTest {
         val byName = tasksArr.associate { it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject }
 
         // developer 组隐藏 7 项 PetitExt* 实验任务，维持 PetitInspectUI 与新增业务任务显式公开暴露策略
-        assertEquals(56, byName.size)
+        assertEquals(58, byName.size)
         assertTrue("PetitBackpackScan must be exposed", "PetitBackpackScan" in byName)
+        assertTrue("PetitMusicPlay must be exposed", "PetitMusicPlay" in byName)
+        assertEquals("new", byName.getValue("PetitMusicPlay").getValue("maturity").jsonPrimitive.content)
+        assertTrue("PetitIslandHdStitch must be exposed", "PetitIslandHdStitch" in byName)
+        assertEquals("new", byName.getValue("PetitIslandHdStitch").getValue("maturity").jsonPrimitive.content)
         assertTrue("PetitFurnitureDyeing must be exposed", "PetitFurnitureDyeing" in byName)
         assertEquals("new", byName.getValue("PetitFurnitureDyeing").getValue("maturity").jsonPrimitive.content)
         assertTrue("PetitGlenSellDishes must be exposed", "PetitGlenSellDishes" in byName)
@@ -639,6 +647,18 @@ class TaskMaturityAndGuardrailTest {
         assertFalse(dep.requiresWorldReady)
         assertEquals(TaskCategory.BUSINESS, dep.category)
         assertTrue(PetitTaskDependencyRegistry.blocksOnWorldProviderFailure("PetitBackpackScan"))
+
+        val musicDep = PetitTaskDependencyRegistry.resolve("PetitMusicPlay")
+        assertFalse(musicDep.providesWorldReady)
+        assertFalse(musicDep.requiresWorldReady)
+        assertEquals(TaskCategory.BUSINESS, musicDep.category)
+        assertTrue(PetitTaskDependencyRegistry.blocksOnWorldProviderFailure("PetitMusicPlay"))
+
+        val stitchDep = PetitTaskDependencyRegistry.resolve("PetitIslandHdStitch")
+        assertFalse(stitchDep.providesWorldReady)
+        assertTrue(stitchDep.requiresWorldReady)
+        assertEquals(TaskCategory.BUSINESS, stitchDep.category)
+        assertTrue(PetitTaskDependencyRegistry.blocksOnWorldProviderFailure("PetitIslandHdStitch"))
     }
 
     @Test

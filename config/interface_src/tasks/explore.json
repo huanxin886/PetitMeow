@@ -169,6 +169,23 @@
     ]
   },
   {
+    "name": "PetitMusicPlay",
+    "entry": "PetitMusicPlay",
+    "label": "自动音乐演奏",
+    "description": "按自动音乐工作台生成的 7 音阶触控时间轴 JSON（支持木笛、吉他、沙锤与小鼓）在移动端精准回放点按与长按演奏，全程响应停止并自动释放触点。",
+    "group": [
+      "crafting"
+    ],
+    "maturity": "new",
+    "controller": [
+      "petit_android"
+    ],
+    "default_check": false,
+    "option": [
+      "MusicPlay_PlanJson"
+    ]
+  },
+  {
     "name": "PetitAutoEat",
     "entry": "PetitAutoEat",
     "label": "零饥饿自动吃食",

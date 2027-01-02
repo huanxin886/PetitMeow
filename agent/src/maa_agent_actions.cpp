@@ -19,7 +19,9 @@
 #include "petit/furniture_dyeing.hpp"
 #include "petit/glen_sell.hpp"
 #include "petit/glen_sell_dishes.hpp"
+#include "petit/hd_stitch_only.hpp"
 #include "petit/json_lite.hpp"
+#include "petit/music_play.hpp"
 #include "petit/nav/task_nav_actions.hpp"
 #include "petit/neighbor_ext.hpp"
 #include "petit/network_recovery.hpp"
@@ -403,6 +405,11 @@ DEFINE_ACTION(act_rhythm_challenge, "PetitRhythmChallenge", true, {
     rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
     return r.ok;
 })
+DEFINE_ACTION(act_music_play, "PetitMusicPlay", true, {
+    const auto r = petit::run_music_play_json(ctx, p);
+    rt->log_user(r.ok ? "OK" : (ctx.should_stop() ? "WARN" : "ERR"), r.message);
+    return r.ok;
+})
 DEFINE_ACTION(act_auto_reel, "PetitAutoReel", false, {
     const auto r = petit::run_auto_reel(ctx, petit::AutoReelConfig::from_json(p));
     const bool stopped = (r.reason == petit::FishingStopReason::Stopped);
@@ -472,6 +479,9 @@ DEFINE_ACTION(act_island_map_init, "PetitIslandMapInit", true, {
 })
 DEFINE_ACTION(act_island_map_update, "PetitIslandMapUpdate", true, {
     return petit::run_island_map_update(ctx, petit::nav::IslandMapUpdateConfig::from_json(p));
+})
+DEFINE_ACTION(act_island_hd_stitch, "PetitIslandHdStitch", true, {
+    return petit::run_island_hd_stitch_only(ctx, p);
 })
 DEFINE_ACTION(act_auto_woodcutting, "PetitAutoWoodcutting", true, {
     return petit::run_auto_woodcutting(ctx, petit::nav::AutoWoodcuttingConfig::from_json(p));
@@ -621,6 +631,7 @@ const ActionReg kActions[] = {
     {"PetitAutoTongs", act_auto_tongs},
     {"PetitAutoRhythm", act_auto_rhythm},
     {"PetitRhythmChallenge", act_rhythm_challenge},
+    {"PetitMusicPlay", act_music_play},
     {"PetitAutoReel", act_auto_reel},
     {"PetitAutoEat", act_auto_eat},
     {"PetitAutoDialogue", act_auto_dialogue},
@@ -629,6 +640,7 @@ const ActionReg kActions[] = {
     {"PetitInspectUI", act_inspect_ui},
     {"PetitIslandMapInit", act_island_map_init},
     {"PetitIslandMapUpdate", act_island_map_update},
+    {"PetitIslandHdStitch", act_island_hd_stitch},
     {"PetitAutoWoodcutting", act_auto_woodcutting},
     {"PetitWoodcutPickup", act_woodcut_pickup},
     {"PetitAutoFlowerPicking", act_auto_flower_picking},

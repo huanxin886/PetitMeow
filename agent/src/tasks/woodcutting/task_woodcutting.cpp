@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "../task_internal.hpp"
@@ -20,6 +22,128 @@
 #include "woodcut_wl_hooks.hpp"
 
 namespace petit::nav {
+
+namespace {
+
+std::mutex g_pickup_on_move_mu;
+std::unordered_map<const WoodcutHooks*, PickupOnMoveGuard> g_pickup_on_move_guards;
+
+} // namespace
+
+PickupOnMoveSkipReason PickupOnMoveGuard::evaluate(int forward_steps,
+                                                   int trip_steps,
+                                                   int eff_max_steps,
+                                                   int step_budget_no_tree,
+                                                   int last_tree_step) const noexcept {
+    if (!enabled) {
+        return PickupOnMoveSkipReason::Disabled;
+    }
+    if (bag_full_latched) {
+        return PickupOnMoveSkipReason::BagFullLatched;
+    }
+    if (eff_max_steps > 0 && trip_steps >= eff_max_steps) {
+        return PickupOnMoveSkipReason::StepBudgetReached;
+    }
+    if (step_budget_no_tree > 0 && (trip_steps - last_tree_step) >= step_budget_no_tree) {
+        return PickupOnMoveSkipReason::NoTreeBudgetReached;
+    }
+    if (max_pickups_per_run > 0 && attempts_total >= max_pickups_per_run) {
+        return PickupOnMoveSkipReason::MaxPickupsReached;
+    }
+    const int min_gap = std::max(1, min_forward_step_gap);
+    if (forward_steps < cooldown_until_forward_step ||
+        (forward_steps - last_attempt_forward_step) < min_gap) {
+        return PickupOnMoveSkipReason::CooldownActive;
+    }
+    return PickupOnMoveSkipReason::Allowed;
+}
+
+void PickupOnMoveGuard::record_attempt(int forward_steps,
+                                       int picked_actions,
+                                       bool bag_full) noexcept {
+    last_attempt_forward_step = forward_steps;
+    ++attempts_total;
+    if (bag_full) {
+        bag_full_latched = true;
+    }
+    const int min_gap = std::max(1, min_forward_step_gap);
+    if (picked_actions > 0) {
+        pickups_completed += picked_actions;
+        consecutive_empty_attempts = 0;
+        cooldown_until_forward_step = forward_steps + min_gap;
+    } else {
+        ++consecutive_empty_attempts;
+        cooldown_until_forward_step =
+            forward_steps + std::max(min_gap, kDefaultConsecutiveEmptyCooldownSteps);
+    }
+}
+
+void PickupOnMoveGuard::reset_transient() noexcept {
+    consecutive_empty_attempts = 0;
+    last_attempt_forward_step = -1000;
+    cooldown_until_forward_step = 0;
+}
+
+namespace detail {
+
+void init_pickup_on_move_guard(const WoodcutHooks* owner, bool enabled) {
+    if (owner == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_pickup_on_move_mu);
+    if (!enabled) {
+        g_pickup_on_move_guards.erase(owner);
+        return;
+    }
+    if (g_pickup_on_move_guards.size() >= 64u &&
+        g_pickup_on_move_guards.find(owner) == g_pickup_on_move_guards.end()) {
+        g_pickup_on_move_guards.clear();
+    }
+    PickupOnMoveGuard guard{};
+    guard.enabled = true;
+    g_pickup_on_move_guards[owner] = guard;
+}
+
+PickupOnMoveGuard snapshot_pickup_on_move_guard(const WoodcutHooks* owner) {
+    if (owner == nullptr) return {};
+    std::lock_guard<std::mutex> lock(g_pickup_on_move_mu);
+    const auto it = g_pickup_on_move_guards.find(owner);
+    if (it == g_pickup_on_move_guards.end()) {
+        return {};
+    }
+    return it->second;
+}
+
+void update_pickup_on_move_guard(const WoodcutHooks* owner,
+                                 int forward_steps,
+                                 int picked_actions,
+                                 bool bag_full) {
+    if (owner == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_pickup_on_move_mu);
+    const auto it = g_pickup_on_move_guards.find(owner);
+    if (it == g_pickup_on_move_guards.end()) return;
+    it->second.record_attempt(forward_steps, picked_actions, bag_full);
+}
+
+void reset_pickup_on_move_guard_transient(const WoodcutHooks* owner) {
+    if (owner == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_pickup_on_move_mu);
+    const auto it = g_pickup_on_move_guards.find(owner);
+    if (it == g_pickup_on_move_guards.end()) return;
+    it->second.reset_transient();
+}
+
+void clear_pickup_on_move_guard(const WoodcutHooks* owner) {
+    if (owner == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_pickup_on_move_mu);
+    g_pickup_on_move_guards.erase(owner);
+}
+
+bool has_pickup_on_move_guard_entry(const WoodcutHooks* owner) {
+    if (owner == nullptr) return false;
+    std::lock_guard<std::mutex> lock(g_pickup_on_move_mu);
+    return g_pickup_on_move_guards.find(owner) != g_pickup_on_move_guards.end();
+}
+
+} // namespace detail
 
 std::optional<TrunkCandidate> WoodcutHooks::detect_trunk(const ImageView& frame,
                                                          const LineObservation& route,
@@ -606,7 +730,8 @@ bool run_auto_woodcutting(TaskContext& ctx, const nav::AutoWoodcuttingConfig& cf
     }
 
     PETIT_DBG_LOG(ctx, "[WOODCUT] dispatch route=" + cfg.route_style + " walk=" + cfg.line_walk +
-                           " detector=" + cfg.line_detector + " chop=" + cfg.chop_mode);
+                           " detector=" + cfg.line_detector + " chop=" + cfg.chop_mode +
+                           " pickup_on_move=" + std::to_string(cfg.pickup_on_move ? 1 : 0));
     if (cfg.route_style == "orchard_select") {
         return nav::run_woodcut_orchard_route(ctx, cfg);
     }

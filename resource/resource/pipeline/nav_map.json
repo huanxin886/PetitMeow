@@ -40,6 +40,17 @@
     },
     "timeout": 600000
   },
+  "PetitIslandHdStitch": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "PetitIslandHdStitch",
+    "custom_action_param": {
+      "stitch_mode": "hd_drag",
+      "enable_south_edge_supplement": true,
+      "share_quality_telemetry": false
+    },
+    "timeout": 1200000
+  },
   "PetitAutoWoodcutting": {
     "recognition": "DirectHit",
     "action": "Custom",
@@ -58,6 +69,7 @@
       "hits_per_tree": 3,
       "hold_chop_seconds": 3.5,
       "auto_pickup": true,
+      "pickup_on_move": false,
       "auto_eat": true,
       "nav_timeout_per_tree_s": 45,
       "max_total_minutes": 60,

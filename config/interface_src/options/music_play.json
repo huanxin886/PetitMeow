@@ -1,0 +1,13 @@
+{
+  "MusicPlay_PlanJson": {
+    "$kind": "input",
+    "label": "演奏时间轴 JSON（音乐工作台下发）",
+    "description": "由自动音乐工作台生成或粘贴的 7 音阶演奏时间轴 JSON（含 bpm、instrument 与 keys 列表）；留空将安全中止执行。",
+    "node": "PetitMusicPlay",
+    "param": "plan_json",
+    "input_name": "plan_json",
+    "input_label": "演奏时间轴 JSON",
+    "pipeline_type": "string",
+    "default": ""
+  }
+}

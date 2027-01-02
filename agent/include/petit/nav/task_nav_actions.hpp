@@ -164,6 +164,7 @@ struct AutoWoodcuttingConfig {
     std::string chop_mode = "tap";     // "tap"（默认计次点击）| "hold"（长按连续挥斧）
     double hold_chop_seconds = 3.5;    // [1.0, 15.0]，仅 chop_mode == "hold" 生效
     bool auto_pickup = true;
+    bool pickup_on_move = false;              // 沿白线移步间隙顺手拾取可见掉落物（默认关闭，100% 向后兼容）
     bool auto_eat = true;
     double nav_timeout_per_tree_s = 45.0;
     double max_total_minutes = 60.0;
@@ -195,6 +196,59 @@ struct AutoWoodcuttingConfig {
 
     static AutoWoodcuttingConfig from_json(std::string_view json_text);
 };
+
+// 沿白线砍树移步间隙「随手拾取」守卫判定结果（纯逻辑可测，保护背包满、步数上限与防同点死循环冷却）。
+enum class PickupOnMoveSkipReason {
+    Allowed,
+    Disabled,
+    BagFullLatched,
+    StepBudgetReached,
+    NoTreeBudgetReached,
+    MaxPickupsReached,
+    CooldownActive,
+};
+
+struct PickupOnMoveGuard {
+    static constexpr int kDefaultMinForwardStepGap = 1;
+    static constexpr int kDefaultMaxPickupsPerRun = 120;
+    static constexpr int kDefaultConsecutiveEmptyCooldownSteps = 3;
+
+    bool enabled = false;
+    int min_forward_step_gap = kDefaultMinForwardStepGap;
+    int max_pickups_per_run = kDefaultMaxPickupsPerRun;
+
+    bool bag_full_latched = false;
+    int pickups_completed = 0;
+    int attempts_total = 0;
+    int consecutive_empty_attempts = 0;
+    int last_attempt_forward_step = -1000;
+    int cooldown_until_forward_step = 0;
+
+    [[nodiscard]] PickupOnMoveSkipReason evaluate(int forward_steps,
+                                                  int trip_steps,
+                                                  int eff_max_steps,
+                                                  int step_budget_no_tree,
+                                                  int last_tree_step) const noexcept;
+    void record_attempt(int forward_steps, int picked_actions, bool bag_full) noexcept;
+    void reset_transient() noexcept;
+};
+
+class WoodcutHooks;
+
+namespace detail {
+
+// 跨 task_woodcutting.cpp 与 woodcut_wl_hooks.cpp 维护单实例随手拾取守卫，零改动 woodcut_wl_hooks.hpp ABI。
+void init_pickup_on_move_guard(const WoodcutHooks* owner, bool enabled);
+[[nodiscard]] PickupOnMoveGuard snapshot_pickup_on_move_guard(const WoodcutHooks* owner);
+void update_pickup_on_move_guard(const WoodcutHooks* owner,
+                                 int forward_steps,
+                                 int picked_actions,
+                                 bool bag_full);
+void reset_pickup_on_move_guard_transient(const WoodcutHooks* owner);
+void clear_pickup_on_move_guard(const WoodcutHooks* owner);
+[[nodiscard]] bool has_pickup_on_move_guard_entry(const WoodcutHooks* owner);
+
+} // namespace detail
 
 struct AutoFlowerPickingConfig {
     std::string nav_mode = "white_line";   // "white_line"（默认白线/地砖）| "map_patrol"（地图寻路巡采）

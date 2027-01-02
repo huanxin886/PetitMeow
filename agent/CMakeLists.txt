@@ -488,6 +488,7 @@ add_library(petit_tasks STATIC
     src/tasks/explore/task_patrol_pickup.cpp
     src/tasks/explore/task_custom_sequence_config.cpp
     src/tasks/explore/task_custom_sequence.cpp
+    src/tasks/explore/task_music_play.cpp
     src/tasks/explore/explore_auto_sprint.cpp
     src/tasks/explore/movement_steps_common.cpp
     src/tasks/explore/pitch_control.cpp
@@ -531,6 +532,7 @@ add_library(petit_tasks STATIC
     src/tasks/nav/flat_grid_shading.cpp
     src/tasks/nav/flat_grid_blend.cpp
     src/tasks/nav/flat_grid_stitch.cpp
+    src/tasks/nav/hd_stitch_only.cpp
     src/tasks/nav/island_cache.cpp
     src/tasks/nav/terrain_zones.cpp
     src/tasks/nav/bpp_map_tuning_profile.cpp
@@ -1148,4 +1150,7 @@ if (PETIT_BUILD_TESTS)
     petit_add_host_test(test_glen_sell_dishes COST 25)
     # Wave 4: 料理只读扫描（库存/菜谱）与独立菜谱探索离线单测
     petit_add_host_test(test_cooking_scan_explore COST 30)
+    # Wave 5: 自动音乐触控演奏与全岛高清「仅拼图」离线单测
+    petit_add_host_test(test_music_play COST 25)
+    petit_add_host_test(test_hd_stitch_only COST 30)
 endif()

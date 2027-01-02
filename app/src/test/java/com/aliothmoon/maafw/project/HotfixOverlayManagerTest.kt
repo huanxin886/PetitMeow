@@ -700,7 +700,7 @@ class HotfixOverlayManagerTest {
 
     @Test
     fun `default hotfix capability allowlist matches Phase H3 custom actions and recognitions`() {
-        assertEquals(60, HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS.size)
+        assertEquals(62, HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS.size)
         assertTrue("PetitBackpackScan" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
         assertTrue("PetitShopItemScan" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
         assertTrue("PetitFurnitureDyeing" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
@@ -711,6 +711,8 @@ class HotfixOverlayManagerTest {
         assertTrue("PetitCookingRecipeScan" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
         assertTrue("PetitRecipeExplore" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
         assertTrue("PetitCraftQueue" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
+        assertTrue("PetitMusicPlay" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
+        assertTrue("PetitIslandHdStitch" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
         assertTrue("PetitWoodcutPickup" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
         assertTrue("PetitSixPondFishing" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)
         assertFalse("PetitSixPondCalibrate" in HotfixRuntimeCapabilities.DEFAULT_SUPPORTED_CUSTOM_ACTIONS)

@@ -587,6 +587,292 @@ void test_woodcut_hooks_destructor_clears_post_chop_mem_rail_x() {
                      .has_value());
 }
 
+class StubPickupOcrEngine final : public IOcrProvider {
+public:
+    std::string pickup_text = "拾取";
+    std::string toast_text;
+    bool disappear_after_first_call = false;
+    int pickup_roi_calls = 0;
+
+    std::vector<OcrHit> recognize(const ImageView& /*frame*/, const Rect& roi) override {
+        // center_toast ROI 较宽且居中靠上，单胶囊 ROI 较窄且扁平（h <= 110, w <= 360）。
+        if (!toast_text.empty() && roi.w >= 380) {
+            std::vector<OcrHit> hits;
+            hits.push_back(OcrHit{toast_text, Rect{roi.x + 10, roi.y + 10, 120, 28}, 0.95});
+            return hits;
+        }
+        if (roi.w >= 380) {
+            return {};
+        }
+        ++pickup_roi_calls;
+        std::vector<OcrHit> hits;
+        if (!pickup_text.empty() && (!disappear_after_first_call || pickup_roi_calls <= 2)) {
+            hits.push_back(OcrHit{pickup_text, Rect{roi.x + 12, roi.y + 8, 60, 24}, 0.95});
+        }
+        return hits;
+    }
+};
+
+Image make_frame_with_dark_interact_pill(const CoordMapper& mapper) {
+    Image img(1280, 720, 3, 180);
+    const Rect roi = mapper.roi("pickup_prompt").clamped(1280, 720);
+    const int px = roi.x + std::max(8, (roi.w - 200) / 2);
+    const int py = roi.y + std::max(8, (roi.h - 46) / 2);
+    const int pw = std::min(200, roi.w - 16);
+    const int ph = std::min(46, roi.h - 16);
+    for (int y = py; y < py + ph; ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = px; x < px + pw; ++x) {
+            // 不透明炭棕交互胶囊（BGR≈[43, 47, 54]）
+            row[x * 3 + 0] = 43;
+            row[x * 3 + 1] = 47;
+            row[x * 3 + 2] = 54;
+        }
+    }
+    // 胶囊内奶白文字墨迹（>= 18px）
+    for (int y = py + 14; y < py + 30; ++y) {
+        std::uint8_t* row = img.row(y);
+        for (int x = px + 40; x < px + 110; x += 3) {
+            row[x * 3 + 0] = 245;
+            row[x * 3 + 1] = 245;
+            row[x * 3 + 2] = 245;
+        }
+    }
+    return img;
+}
+
+class FixedImageFrameSource final : public IFrameSource {
+public:
+    explicit FixedImageFrameSource(Image frame) : frame_(std::move(frame)) {}
+    Result<Image> capture() override { return Result<Image>::success(frame_.clone()); }
+
+private:
+    Image frame_;
+};
+
+void test_pickup_on_move_config_and_guard() {
+    // 1. AutoWoodcuttingConfig 默认 pickup_on_move == false（100% 向后兼容）
+    const AutoWoodcuttingConfig def{};
+    EXPECT_FALSE(def.pickup_on_move);
+
+    const AutoWoodcuttingConfig empty_json = AutoWoodcuttingConfig::from_json("{}");
+    EXPECT_TRUE(empty_json.valid);
+    EXPECT_FALSE(empty_json.pickup_on_move);
+
+    const AutoWoodcuttingConfig enabled_json =
+        AutoWoodcuttingConfig::from_json(R"({"pickup_on_move":true,"auto_pickup":false})");
+    EXPECT_TRUE(enabled_json.valid);
+    EXPECT_TRUE(enabled_json.pickup_on_move);
+    EXPECT_FALSE(enabled_json.auto_pickup);
+
+    const AutoWoodcuttingConfig disabled_json =
+        AutoWoodcuttingConfig::from_json(R"({"pickup_on_move":false})");
+    EXPECT_TRUE(disabled_json.valid);
+    EXPECT_FALSE(disabled_json.pickup_on_move);
+
+    // 2. PickupOnMoveGuard 禁用态永不放行
+    {
+        PickupOnMoveGuard g{};
+        EXPECT_EQ(g.evaluate(5, 5, 100, 100, 0), PickupOnMoveSkipReason::Disabled);
+    }
+
+    // 3. 移步间隙冷却（同 forward_steps 不重复吸取，前进 1 步后恢复）与空吸 3 步退避
+    {
+        PickupOnMoveGuard g{};
+        g.enabled = true;
+        EXPECT_EQ(g.evaluate(1, 1, 100, 100, 0), PickupOnMoveSkipReason::Allowed);
+        g.record_attempt(1, /*picked_actions=*/1, /*bag_full=*/false);
+        EXPECT_EQ(g.pickups_completed, 1);
+        EXPECT_EQ(g.evaluate(1, 2, 100, 100, 0), PickupOnMoveSkipReason::CooldownActive);
+        EXPECT_EQ(g.evaluate(2, 2, 100, 100, 0), PickupOnMoveSkipReason::Allowed);
+
+        // 空吸 0 动作 -> 退避 kDefaultConsecutiveEmptyCooldownSteps (3 步)
+        g.record_attempt(2, /*picked_actions=*/0, /*bag_full=*/false);
+        EXPECT_EQ(g.evaluate(3, 3, 100, 100, 0), PickupOnMoveSkipReason::CooldownActive);
+        EXPECT_EQ(g.evaluate(4, 4, 100, 100, 0), PickupOnMoveSkipReason::CooldownActive);
+        EXPECT_EQ(g.evaluate(5, 5, 100, 100, 0), PickupOnMoveSkipReason::Allowed);
+    }
+
+    // 4. 背包满锁存、总步数上限、无树步数上限与单趟最大随手拾取次数上限保护
+    {
+        PickupOnMoveGuard g{};
+        g.enabled = true;
+        EXPECT_EQ(g.evaluate(10, 50, /*eff_max_steps=*/50, 100, 0),
+                  PickupOnMoveSkipReason::StepBudgetReached);
+        EXPECT_EQ(g.evaluate(10, 100, 0, /*step_budget_no_tree=*/100, /*last_tree_step=*/0),
+                  PickupOnMoveSkipReason::NoTreeBudgetReached);
+
+        g.max_pickups_per_run = 2;
+        g.record_attempt(1, 1, false);
+        g.record_attempt(2, 1, false);
+        EXPECT_EQ(g.evaluate(3, 3, 0, 100, 0), PickupOnMoveSkipReason::MaxPickupsReached);
+
+        PickupOnMoveGuard bag_g{};
+        bag_g.enabled = true;
+        bag_g.record_attempt(1, 1, /*bag_full=*/true);
+        EXPECT_EQ(bag_g.evaluate(10, 10, 0, 100, 0), PickupOnMoveSkipReason::BagFullLatched);
+    }
+}
+
+void test_pickup_on_move_hooks_end_to_end_and_cleanup() {
+    FakeClock clock;
+    CoordMapper mapper(1280, 720, Insets{});
+    const Image pill_frame = make_frame_with_dark_interact_pill(mapper);
+    FixedImageFrameSource frames(pill_frame);
+
+    WhiteLineSnapshot follow_snap{};
+    follow_snap.route.status = RouteStatus::Follow;
+    follow_snap.route.station_side = 0;
+    follow_snap.ahead_px_720 = 200.0;
+
+    // 1. 默认 pickup_on_move=false 时即使画面存在「拾取」胶囊也零触控、继续巡线（100% 向后兼容）
+    {
+        CountingTouchBackend touch_backend;
+        TouchGuard touch(touch_backend, capability_for_backend(BackendMode::Shizuku));
+        StubPickupOcrEngine ocr;
+        TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &touch;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        VirtualJoystick joy(touch, mapper, clock);
+
+        AutoWoodcuttingConfig cfg{};
+        cfg.line_detector = "cv";
+        cfg.auto_eat = false;
+        cfg.pickup_on_move = false;
+
+        WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+        Image frame = pill_frame.clone();
+        const WhiteLineHookResult hr = hooks.on_frame_observed(frame, /*forward_steps=*/1, follow_snap, joy);
+        EXPECT_EQ(hr.decision, HookDecision::Continue);
+        EXPECT_EQ(touch_backend.events, 0);
+        EXPECT_FALSE(petit::nav::detail::has_pickup_on_move_guard_entry(&hooks));
+    }
+
+    // 2. pickup_on_move=true 且画面出现木材/水果「拾取」胶囊 -> 顺手长按拾取并返回 SkipStep；同步不再重复触控
+    {
+        CountingTouchBackend touch_backend;
+        TouchGuard touch(touch_backend, capability_for_backend(BackendMode::Shizuku));
+        StubPickupOcrEngine ocr;
+        ocr.disappear_after_first_call = true;
+        TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &touch;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        VirtualJoystick joy(touch, mapper, clock);
+
+        AutoWoodcuttingConfig cfg{};
+        cfg.line_detector = "cv";
+        cfg.auto_eat = false;
+        cfg.pickup_on_move = true;
+
+        std::uintptr_t hooks_addr = 0;
+        {
+            WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+            hooks_addr = reinterpret_cast<std::uintptr_t>(&hooks);
+            EXPECT_TRUE(petit::nav::detail::has_pickup_on_move_guard_entry(&hooks));
+
+            Image frame = pill_frame.clone();
+            const WhiteLineHookResult hr1 =
+                hooks.on_frame_observed(frame, /*forward_steps=*/1, follow_snap, joy);
+            EXPECT_EQ(hr1.decision, HookDecision::SkipStep);
+            EXPECT_TRUE(touch_backend.events > 0);
+
+            const int events_after_first = touch_backend.events;
+            Image frame2 = pill_frame.clone();
+            const WhiteLineHookResult hr2 =
+                hooks.on_frame_observed(frame2, /*forward_steps=*/1, follow_snap, joy);
+            EXPECT_EQ(hr2.decision, HookDecision::Continue);
+            EXPECT_EQ(touch_backend.events, events_after_first);
+        }
+        // 析构必须清理桥接表，严禁内存泄漏
+        EXPECT_FALSE(petit::nav::detail::has_pickup_on_move_guard_entry(
+            reinterpret_cast<const WoodcutHooks*>(hooks_addr)));
+    }
+
+    // 3. 雪球胶囊必须被自动排除，零误触
+    {
+        CountingTouchBackend touch_backend;
+        TouchGuard touch(touch_backend, capability_for_backend(BackendMode::Shizuku));
+        StubPickupOcrEngine ocr;
+        ocr.pickup_text = "拾取雪球";
+        TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &touch;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        VirtualJoystick joy(touch, mapper, clock);
+
+        AutoWoodcuttingConfig cfg{};
+        cfg.line_detector = "cv";
+        cfg.auto_eat = false;
+        cfg.pickup_on_move = true;
+
+        WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+        Image frame = pill_frame.clone();
+        const WhiteLineHookResult hr = hooks.on_frame_observed(frame, /*forward_steps=*/1, follow_snap, joy);
+        EXPECT_EQ(hr.decision, HookDecision::Continue);
+        EXPECT_EQ(touch_backend.events, 0);
+    }
+
+    // 4. 背包满提示必须立即中止保护（零拾取触控）
+    {
+        CountingTouchBackend touch_backend;
+        TouchGuard touch(touch_backend, capability_for_backend(BackendMode::Shizuku));
+        StubPickupOcrEngine ocr;
+        ocr.toast_text = "背包已满";
+        TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &touch;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        VirtualJoystick joy(touch, mapper, clock);
+
+        AutoWoodcuttingConfig cfg{};
+        cfg.line_detector = "cv";
+        cfg.auto_eat = false;
+        cfg.pickup_on_move = true;
+
+        WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+        Image frame = pill_frame.clone();
+        const WhiteLineHookResult hr = hooks.on_frame_observed(frame, /*forward_steps=*/1, follow_snap, joy);
+        EXPECT_EQ(hr.decision, HookDecision::Abort);
+        EXPECT_EQ(touch_backend.events, 0);
+    }
+
+    // 5. 单趟最大步数保护上限（max_steps=1）：随手拾取计步触顶后安全收工 Complete
+    {
+        CountingTouchBackend touch_backend;
+        TouchGuard touch(touch_backend, capability_for_backend(BackendMode::Shizuku));
+        StubPickupOcrEngine ocr;
+        ocr.disappear_after_first_call = true;
+        TaskContext ctx{};
+        ctx.clock = &clock;
+        ctx.touch = &touch;
+        ctx.frames = &frames;
+        ctx.mapper = &mapper;
+        ctx.ocr = &ocr;
+        VirtualJoystick joy(touch, mapper, clock);
+
+        AutoWoodcuttingConfig cfg{};
+        cfg.line_detector = "cv";
+        cfg.auto_eat = false;
+        cfg.pickup_on_move = true;
+        cfg.max_steps = 1;
+
+        WoodcutHooks hooks(ctx, cfg, nullptr, nullptr);
+        Image frame = pill_frame.clone();
+        const WhiteLineHookResult hr = hooks.on_frame_observed(frame, /*forward_steps=*/1, follow_snap, joy);
+        EXPECT_EQ(hr.decision, HookDecision::Complete);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -599,6 +885,8 @@ int main() {
     test_pr1713_peek_leg_and_corner_here_snow_guard();
     test_ground_spot_signature_and_task_guards();
     test_woodcut_hooks_destructor_clears_post_chop_mem_rail_x();
+    test_pickup_on_move_config_and_guard();
+    test_pickup_on_move_hooks_end_to_end_and_cleanup();
 
     if (g_failures > 0) {
         std::cerr << "[FAIL] test_woodcut_pickup_and_recenter failures=" << g_failures << "\n";

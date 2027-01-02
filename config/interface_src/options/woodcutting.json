@@ -13,6 +13,7 @@
           "Wood_LineWalk",
           "Wood_HoldChopSeconds",
           "Wood_AutoPickup",
+          "Wood_PickupOnMove",
           "Wood_AutoEat"
         ],
         "params": {
@@ -204,6 +205,25 @@
     "description": "砍倒树木后自动拾取地面木头与果实掉落物。",
     "node": "PetitAutoWoodcutting",
     "param": "auto_pickup"
+  },
+  "Wood_PickupOnMove": {
+    "$kind": "switch",
+    "label": "移步间隙顺手拾取",
+    "description": "沿白线砍树移步间隙检测到木材与水果拾取胶囊时顺手停步长按吸取（默认关闭；自动排除雪球与友邻对话，并受背包满与步数上限保护）。",
+    "node": "PetitAutoWoodcutting",
+    "param": "pickup_on_move",
+    "values": [
+      false,
+      true
+    ],
+    "names": [
+      "off",
+      "on"
+    ],
+    "labels": [
+      "关闭（默认）",
+      "开启"
+    ]
   },
   "Wood_AutoEat": {
     "$use": "auto_eat",

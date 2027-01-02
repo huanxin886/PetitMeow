@@ -138,6 +138,7 @@ WoodcutHooks::WoodcutHooks(TaskContext& ctx,
     tile_tracker_.reset();
     chop_memory_.clear();
     detail::clear_post_chop_mem_rail_x(this);
+    detail::init_pickup_on_move_guard(this, cfg_.pickup_on_move);
     scene_cache_.set_line_segmenter_tag(reinterpret_cast<std::uintptr_t>(inland_ai_));
     scene_cache_.set_tile_segmenter_tag(reinterpret_cast<std::uintptr_t>(chop_tile_ai_));
     if (!has_active_woodcutting_profile() && ctx_.resolver != nullptr) {
@@ -147,6 +148,7 @@ WoodcutHooks::WoodcutHooks(TaskContext& ctx,
 
 WoodcutHooks::~WoodcutHooks() {
     detail::clear_post_chop_mem_rail_x(this);
+    detail::clear_pickup_on_move_guard(this);
 }
 
 void WoodcutHooks::set_line_segmenter(const InlandSegmenterAI* inland_ai) {
@@ -281,6 +283,7 @@ void WoodcutHooks::on_network_recovered() {
     missing_line_recovery_side_ = 0;
     missing_line_recovery_budget_ = 0;
     detail::clear_post_chop_mem_rail_x(this);
+    detail::reset_pickup_on_move_guard_transient(this);
 }
 
 LineObservation WoodcutHooks::observe_internal(const ImageView& frame,
@@ -951,6 +954,54 @@ WhiteLineHookResult WoodcutHooks::on_frame_observed(Image& frame,
         pending_harvest_route_ = route;
         return {HookDecision::PauseAndAct, ""};
     }
+
+    // 4. 沿白线砍树移步间隙随手拾取（pickup_on_move 默认 false，开启后在非进站移步间隙顺手拾取可见木材/水果）：
+    //    - 复用 has_woodcut_pickup_pill / interact_woodcut_pill 自动排除雪球与友邻对话；
+    //    - 受背包满停机检测、单趟/无树步数上限与防同点死循环冷却保护。
+    if (cfg_.pickup_on_move && forward_steps > 0 && route.status == RouteStatus::Follow && !stopped()) {
+        const PickupOnMoveGuard guard = detail::snapshot_pickup_on_move_guard(this);
+        const PickupOnMoveSkipReason decision = guard.evaluate(
+            forward_steps, trip_steps_, eff_max_steps_, step_budget_no_tree_, last_tree_step_);
+        if (decision == PickupOnMoveSkipReason::StepBudgetReached) {
+            return make_step_stop_result(StepStopKind::MaxSteps);
+        }
+        if (decision == PickupOnMoveSkipReason::NoTreeBudgetReached) {
+            return make_step_stop_result(StepStopKind::NoTreeBudget);
+        }
+        if (decision == PickupOnMoveSkipReason::Allowed) {
+            if (ops_.is_bag_or_tool_stopped(frame.view())) {
+                detail::update_pickup_on_move_guard(this, forward_steps, 0, /*bag_full=*/true);
+                return {HookDecision::Abort, "随手拾取检测到背包已满或工具耐久耗尽，已安全停止"};
+            }
+            if (ops_.has_pickup_pill(frame.view())) {
+                joy.release_all(TouchReleaseReason::Interact);
+                int picked_actions = 0;
+                const bool interact_ok = ops_.interact_pill(
+                    frame, joy, /*shake=*/false, /*quiet_if_missing=*/true, &picked_actions);
+                if (stopped() || !interact_ok) {
+                    detail::update_pickup_on_move_guard(this, forward_steps, picked_actions, /*bag_full=*/false);
+                    if (custom_deadline_reached()) {
+                        joy.release_all();
+                        return {HookDecision::Complete, "已达自定义最长时长"};
+                    }
+                    return {HookDecision::Abort, "移步间隙随手拾取未确认或已停止"};
+                }
+                const bool bag_full = ops_.is_bag_or_tool_stopped(frame.view());
+                detail::update_pickup_on_move_guard(this, forward_steps, picked_actions, bag_full);
+                if (bag_full) {
+                    return {HookDecision::Abort, "随手拾取检测到背包已满或工具耐久耗尽，已安全停止"};
+                }
+                PETIT_DBG_LOG(ctx_, "[WOODCUT] pickup_on_move step=" + std::to_string(forward_steps) +
+                                        " holds=" + std::to_string(picked_actions));
+                still_ = 0;
+                low_texture_steps_ = 0;
+                if (const auto stop_kind = advance_and_check_steps(); stop_kind != StepStopKind::None) {
+                    return make_step_stop_result(stop_kind);
+                }
+                return {HookDecision::SkipStep, ""};
+            }
+        }
+    }
     return {};
 }
 
@@ -1124,6 +1175,7 @@ void WoodcutHooks::on_corner_turned(int quarter_turns) {
     missing_line_recovery_side_ = 0;
     missing_line_recovery_budget_ = 0;
     detail::clear_post_chop_mem_rail_x(this);
+    detail::reset_pickup_on_move_guard_transient(this);
 }
 
 int WoodcutHooks::consume_missing_line_recovery_side() {

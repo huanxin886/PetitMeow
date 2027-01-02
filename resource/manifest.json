@@ -10,10 +10,10 @@
     "overrides_dir": "overrides"
   },
   "tasks": {
-    "count": 63,
+    "count": 65,
     "groups": 8,
-    "presets": 8,
-    "options": 436
+    "presets": 9,
+    "options": 441
   },
   "mcp": {
     "tools": 68,
