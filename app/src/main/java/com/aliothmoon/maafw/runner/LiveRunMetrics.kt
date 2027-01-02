@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.runner
 
 import com.aliothmoon.maafw.aggregator.AggregatorShopScanBridge
 import com.aliothmoon.maafw.cooking.CookingBackpackStore
+import com.aliothmoon.maafw.cooking.DishDisposalScanBridge
 import com.aliothmoon.maafw.cooking.NO_STAR_LEVEL
 import com.aliothmoon.maafw.cooking.UnresolvedIngredientStack
 import io.github.huanxin886.petitmeow.core.json.AppJson
@@ -12,6 +13,9 @@ import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.AlbumProgressBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestStatsBus
+import com.aliothmoon.maafw.stats.NeighborReportBus
+import com.aliothmoon.maafw.stats.PHASE_NEIGHBOR_DAILY_REPORT
+import com.aliothmoon.maafw.stats.PHASE_NEIGHBOR_PREF_SCAN_RESULT
 import io.github.huanxin886.petitmeow.core.logging.FishingFunnelSummary
 import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_FISHING_FUNNEL
 import io.github.huanxin886.petitmeow.core.logging.OP_TIMING_EVENT_NAMES
@@ -704,6 +708,12 @@ class LiveRunMetricsAccumulator(
             BackpackSyncBus.PHASE_BACKPACK_SCAN_SYNC,
             BackpackSyncBus.PHASE_CRAFT_QUEUE_SYNC,
             AggregatorShopScanBridge.EVENT_SHOP_ITEM_SCAN_RESULT,
+            DishDisposalScanBridge.PHASE_SCAN_RESULT,
+            DishDisposalScanBridge.PHASE_SCAN_PROGRESS,
+            DishDisposalScanBridge.PHASE_PRESELECT_RESULT,
+            PHASE_NEIGHBOR_DAILY_REPORT,
+            PHASE_NEIGHBOR_PREF_SCAN_RESULT,
+            "furniture_dyeing_result",
         )
     }
 }
@@ -728,6 +738,8 @@ object LiveRunMetricsBus {
         CookingBackpackSyncBus.onMetric(payload)
         BackpackSyncBus.onMetric(payload)
         AggregatorShopScanBridge.onMetric(payload)
+        DishDisposalScanBridge.onMetric(payload)
+        NeighborReportBus.onMetric(payload)
         dispatchNotificationRuntimeEvent(payload)
     }
 

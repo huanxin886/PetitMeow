@@ -6,6 +6,7 @@ import io.github.huanxin886.petitmeow.core.storage.AtomicFileStore
 import io.github.huanxin886.petitmeow.core.storage.GuardedJsonStore
 import io.github.huanxin886.petitmeow.core.storage.StorageErrorInfo
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +47,9 @@ data class AlbumTabSyncReport(
     val categoryKnownIds: Set<String>? = null,
     val excludedFromStaleIds: Set<String> = emptySet(),
     val itemKindsById: Map<String, String> = emptyMap(),
+    val radiantNames: List<String> = emptyList(),
+    val radiantIds: Set<String>? = null,
+    val reviewCrops: List<AlbumReviewCropRecord> = emptyList(),
 )
 
 /** 已完整扫描但游戏页签总数少于图鉴已知条目数（无法确认过期项）的告警范围。 */
@@ -79,6 +83,8 @@ data class AlbumSyncProposal(
     val uncovered: List<AlbumUncoveredScope> = emptyList(),
     val settled: Set<String> = emptySet(),
     val accountCertain: Boolean = false,
+    val addedRadiant: Set<String> = emptySet(),
+    val pendingReviewCrops: List<AlbumReviewCropRecord> = emptyList(),
 ) {
     val hasStale: Boolean get() = stale.isNotEmpty()
     val hasUncovered: Boolean get() = uncovered.isNotEmpty()
@@ -108,9 +114,14 @@ private data class AlbumProgressEnvelope(
     val lastSyncAtMs: Long = 0L,
     val lastSyncSource: String = "manual",
     val collectedIds: List<String> = emptyList(),
+    val radiantSpeciesIds: Set<String> = emptySet(),
+    val radiantGlowEnabled: Boolean = true,
     val checkpoint: AlbumSyncCheckpoint? = null,
     val extendedCategories: Map<String, AlbumMajorCategoryRecord> = emptyMap(),
     val keptMarks: Set<String> = emptySet(),
+    val ocrCorrections: Map<String, String> = emptyMap(),
+    val recentReviewCrops: List<AlbumReviewCropRecord> = emptyList(),
+    val lastSyncSummary: AlbumLastSyncSummary? = null,
 )
 
 /**
@@ -133,8 +144,13 @@ class AlbumProgressStore(
 
     private val progressFile = File(storageDir, PROGRESS_FILE_NAME)
     private val collectedSet = LinkedHashSet<String>()
+    private val radiantSet = LinkedHashSet<String>()
+    private var radiantGlowEnabled: Boolean = true
     private val keptMarksSet = LinkedHashSet<String>()
     private val extendedCategoriesMap = LinkedHashMap<String, AlbumMajorCategoryRecord>()
+    private val ocrCorrectionsMap = LinkedHashMap<String, String>()
+    private val recentReviewCropsList = ArrayList<AlbumReviewCropRecord>()
+    private var lastSyncSummary: AlbumLastSyncSummary? = null
     private var checkpoint: AlbumSyncCheckpoint? = null
     private var activeScanPreMarks: Set<String>? = null
     private var lastSyncAtMs: Long = 0L
@@ -173,8 +189,13 @@ class AlbumProgressStore(
     fun reload() {
         synchronized(lock) {
             collectedSet.clear()
+            radiantSet.clear()
+            radiantGlowEnabled = true
             keptMarksSet.clear()
             extendedCategoriesMap.clear()
+            ocrCorrectionsMap.clear()
+            recentReviewCropsList.clear()
+            lastSyncSummary = null
             activeScanPreMarks = null
             _pendingProposal.value = null
             val parsed = guard.load(nowMs = clock())
@@ -184,11 +205,36 @@ class AlbumProgressStore(
                         collectedSet.add(id)
                     }
                 }
+                // 焕彩必然隐含已收集，落盘损坏或旧数据缺 collected 时自动补齐不变量
+                for (id in parsed.radiantSpeciesIds) {
+                    if (catalog.byId.containsKey(id)) {
+                        radiantSet.add(id)
+                        collectedSet.add(id)
+                    }
+                }
+                radiantGlowEnabled = parsed.radiantGlowEnabled
                 for (id in parsed.keptMarks) {
                     val trimmed = id.trim()
                     if (trimmed.isNotEmpty()) {
                         keptMarksSet.add(trimmed)
                     }
+                }
+                for ((key, speciesId) in parsed.ocrCorrections) {
+                    val cleanKey = key.trim()
+                    val cleanId = speciesId.trim()
+                    if (cleanKey.isNotEmpty() &&
+                        !AlbumCropValidator.containsPlainNineDigitUid(cleanKey) &&
+                        catalog.byId.containsKey(cleanId)
+                    ) {
+                        ocrCorrectionsMap[cleanKey] = cleanId
+                    }
+                }
+                recentReviewCropsList.addAll(sanitizeReviewCrops(parsed.recentReviewCrops))
+                lastSyncSummary = parsed.lastSyncSummary?.let { summary ->
+                    summary.copy(
+                        pendingReviewCropCount = recentReviewCropsList.size,
+                        pendingMaxReviewCount = recentReviewCropsList.count { it.requiresMaxReview },
+                    )
                 }
                 extendedCategoriesMap.putAll(parsed.extendedCategories)
                 checkpoint = parsed.checkpoint
@@ -219,10 +265,17 @@ class AlbumProgressStore(
         }
     }
 
-    /** 切换单个物种的已收集状态，返回切换后的新状态。 */
+    /**
+     * 切换单个物种的已收集状态，返回切换后的新状态。
+     * 对齐上游 PR #1898：已标记焕彩的物种受保护，直接调用本方法不会静默取消收集，
+     * 必须通过 [requestUncollect]（带 `releaseRadiant=true`）或先解除焕彩。
+     */
     fun toggleCollected(speciesId: String): Boolean = synchronized(lock) {
         if (!catalog.byId.containsKey(speciesId)) return false
         val nowCollected = if (collectedSet.contains(speciesId)) {
+            if (speciesId in radiantSet) {
+                return true
+            }
             collectedSet.remove(speciesId)
             false
         } else {
@@ -235,11 +288,16 @@ class AlbumProgressStore(
         nowCollected
     }
 
-    /** 批量标记指定物种为已收集或未收集，返回实际变更条数。 */
+    /**
+     * 批量标记指定物种为已收集或未收集，返回实际变更条数。
+     * 取消收集时自动跳过已焕彩物种以维持 `radiant ⊆ collected` 保护不变量；
+     * 需强制解除焕彩保护时请使用 [requestUncollect]。
+     */
     fun setCollectedBatch(speciesIds: Collection<String>, collected: Boolean): Int = synchronized(lock) {
         var changed = 0
         for (id in speciesIds) {
             if (!catalog.byId.containsKey(id)) continue
+            if (!collected && id in radiantSet) continue
             val modified = if (collected) collectedSet.add(id) else collectedSet.remove(id)
             if (modified) changed += 1
         }
@@ -251,11 +309,207 @@ class AlbumProgressStore(
         changed
     }
 
-    /** 按图鉴套一键全选或取消全选。 */
+    /** 按图鉴套一键全选或取消全选（取消时遵守已焕彩保护）。 */
     fun markSetCollected(setId: String, collected: Boolean): Int {
         val ids = catalog.species.filter { it.set == setId }.map { it.id }
         return setCollectedBatch(ids, collected)
     }
+
+    /**
+     * 设置单个生物的焕彩状态（按当前账号持久化，对齐上游 PR #1898）：
+     * - 标为焕彩时同步标为已收集；
+     * - 取消焕彩时保留已收集记录。
+     */
+    fun setRadiant(speciesId: String, radiant: Boolean): Boolean = synchronized(lock) {
+        if (!catalog.byId.containsKey(speciesId)) return false
+        val modified = if (radiant) {
+            val radAdded = radiantSet.add(speciesId)
+            val colAdded = collectedSet.add(speciesId)
+            radAdded || colAdded
+        } else {
+            radiantSet.remove(speciesId)
+        }
+        if (modified) {
+            updatedAtMs = clock()
+            persistLocked()
+            publishLocked()
+        }
+        speciesId in radiantSet
+    }
+
+    /** 切换单个生物的焕彩状态，返回切换后的焕彩状态。 */
+    fun toggleRadiant(speciesId: String): Boolean = synchronized(lock) {
+        if (!catalog.byId.containsKey(speciesId)) return false
+        val target = speciesId !in radiantSet
+        setRadiant(speciesId, target)
+    }
+
+    /** 开关生物焕彩流动光效（关闭后保留双星徽标与焕彩记录，对齐上游 PR #1898）。 */
+    fun setRadiantGlowEnabled(enabled: Boolean) {
+        synchronized(lock) {
+            if (radiantGlowEnabled == enabled) return
+            radiantGlowEnabled = enabled
+            updatedAtMs = clock()
+            persistLocked()
+            publishLocked()
+        }
+    }
+
+    /**
+     * 带焕彩保护的取消收集（支持单项与批量，对齐上游 PR #1898 + #1917）：
+     * - 若目标中存在已焕彩生物且 `releaseRadiant == false`，拒绝修改并返回 [AlbumUncollectGuardResult.BlockedByRadiant]；
+     * - 当用户二次确认并传入 `releaseRadiant == true` 时，单次原子解除焕彩并取消收集。
+     */
+    fun requestUncollect(
+        speciesIds: Collection<String>,
+        releaseRadiant: Boolean = false,
+    ): AlbumUncollectGuardResult = synchronized(lock) {
+        val validIds = speciesIds.filter { catalog.byId.containsKey(it) }.distinct()
+        if (validIds.isEmpty()) return AlbumUncollectGuardResult.Applied(0)
+
+        val protectedIds = validIds.filterTo(LinkedHashSet()) { it in radiantSet }
+        if (protectedIds.isNotEmpty() && !releaseRadiant) {
+            return AlbumUncollectGuardResult.BlockedByRadiant(protectedIds)
+        }
+        var removed = 0
+        for (id in validIds) {
+            val radRemoved = radiantSet.remove(id)
+            val colRemoved = collectedSet.remove(id)
+            if (radRemoved || colRemoved) {
+                removed += 1
+            }
+        }
+        if (removed > 0) {
+            updatedAtMs = clock()
+            persistLocked()
+            publishLocked()
+        }
+        AlbumUncollectGuardResult.Applied(removed)
+    }
+
+    /** 按图鉴套执行带焕彩保护的取消全选。 */
+    fun uncollectSetWithGuard(
+        setId: String,
+        releaseRadiant: Boolean = false,
+    ): AlbumUncollectGuardResult {
+        val ids = catalog.species.filter { it.set == setId }.map { it.id }
+        return requestUncollect(ids, releaseRadiant = releaseRadiant)
+    }
+
+    /** 手动写入或预置一条历史 OCR 纠错映射（按当前账号持久化）。 */
+    fun recordOcrCorrection(tab: String, rawText: String, speciesId: String): Boolean = synchronized(lock) {
+        val key = correctionKey(tab, rawText)
+        if (key.isEmpty() || AlbumCropValidator.containsPlainNineDigitUid(rawText)) return false
+        if (!catalog.byId.containsKey(speciesId)) return false
+        if (ocrCorrectionsMap[key] == speciesId) return true
+        ocrCorrectionsMap[key] = speciesId
+        updatedAtMs = clock()
+        persistLocked()
+        publishLocked()
+        true
+    }
+
+    /**
+     * 对照单格原图提交名称更正（对齐上游 PR #1917）：
+     * - 清空输入视作跳过该单格，不污染收集与焕彩记录；
+     * - 仅允许精确命中图鉴目录（如「草渔」不存在时返回 [AlbumCropCorrectionResult.NotFound] 并暂停提交）；
+     * - 同一批核对若出现重复物种，返回 [AlbumCropCorrectionResult.DuplicateInBatch]；
+     * - 若单格检测到金字 MAX 且尚未显式复核确认（`confirmRadiant == false`），返回
+     *   [AlbumCropCorrectionResult.RequiresMaxReviewConfirmation]，绝不自动补记焕彩。
+     */
+    fun applyCropCorrection(
+        cropId: String,
+        inputName: String,
+        confirmRadiant: Boolean = false,
+        usedInBatchIds: Set<String> = emptySet(),
+    ): AlbumCropCorrectionResult = synchronized(lock) {
+        val idx = recentReviewCropsList.indexOfFirst { it.id == cropId }
+        if (idx < 0) return AlbumCropCorrectionResult.CropNotFound
+        val crop = recentReviewCropsList[idx]
+
+        val trimmed = inputName.trim()
+        if (trimmed.isEmpty()) {
+            recentReviewCropsList.removeAt(idx)
+            refreshLastSyncPendingCountsLocked()
+            updatedAtMs = clock()
+            persistLocked()
+            publishLocked()
+            return AlbumCropCorrectionResult.Skipped
+        }
+
+        val species = catalog.findByNameOrAlias(trimmed)
+            ?: return AlbumCropCorrectionResult.NotFound(trimmed)
+        if (species.id in usedInBatchIds) {
+            return AlbumCropCorrectionResult.DuplicateInBatch(species.id, species.name)
+        }
+        if (crop.hasMaxBadge && !confirmRadiant) {
+            return AlbumCropCorrectionResult.RequiresMaxReviewConfirmation(
+                cropId = crop.id,
+                prefilledName = species.name,
+                speciesId = species.id,
+            )
+        }
+
+        val addedCollected = collectedSet.add(species.id)
+        val addedRadiant = if (crop.hasMaxBadge && confirmRadiant) {
+            radiantSet.add(species.id)
+        } else {
+            false
+        }
+        val key = correctionKey(crop.tab, crop.rawText)
+        val historySaved = if (key.isNotEmpty() && !AlbumCropValidator.containsPlainNineDigitUid(crop.rawText)) {
+            ocrCorrectionsMap[key] = species.id
+            true
+        } else {
+            false
+        }
+        recentReviewCropsList.removeAt(idx)
+        refreshLastSyncPendingCountsLocked(
+            deltaAddedCollected = if (addedCollected) 1 else 0,
+            deltaAddedRadiant = if (addedRadiant) 1 else 0,
+        )
+        updatedAtMs = clock()
+        persistLocked()
+        publishLocked()
+        AlbumCropCorrectionResult.Applied(
+            speciesId = species.id,
+            speciesName = species.name,
+            addedCollected = addedCollected,
+            addedRadiant = addedRadiant,
+            historySaved = historySaved,
+        )
+    }
+
+    /** 跳过单张待核对原图裁剪项。 */
+    fun skipReviewCrop(cropId: String): Boolean = synchronized(lock) {
+        val removed = recentReviewCropsList.removeAll { it.id == cropId }
+        if (removed) {
+            refreshLastSyncPendingCountsLocked()
+            updatedAtMs = clock()
+            persistLocked()
+            publishLocked()
+        }
+        removed
+    }
+
+    /** 清空最近一次同步遗留的待核对原图裁剪列表。 */
+    fun clearRecentReviewCrops() {
+        synchronized(lock) {
+            if (recentReviewCropsList.isEmpty()) return
+            recentReviewCropsList.clear()
+            refreshLastSyncPendingCountsLocked()
+            updatedAtMs = clock()
+            persistLocked()
+            publishLocked()
+        }
+    }
+
+    /** 为误读 OCR 文本（如「2草鱼」）生成候选图鉴物种，供原图纠错弹窗一键填入。 */
+    fun suggestSpeciesCandidates(
+        rawText: String,
+        tab: String? = null,
+        limit: Int = 5,
+    ): List<HarvestSpeciesSpec> = suggestSpeciesCandidates(catalog, rawText, tab, limit)
 
     /**
      * 将图鉴同步 OCR 产出的生物名称列表匹配到 317 目录并合入进度。
@@ -340,27 +594,132 @@ class AlbumProgressStore(
         preScanMarkedIds: Set<String>? = null,
         source: String = "album_sync",
         requiredTabsByCategory: Map<String, List<String>> = DEFAULT_MULTI_TAB_SCOPES,
+        skippedTabs: List<String> = emptyList(),
+        extraRadiantNames: Collection<String> = emptyList(),
+        extraReviewCrops: List<AlbumReviewCropRecord> = emptyList(),
     ): AlbumSyncProposal = synchronized(lock) {
-        val proposal = evaluateSafeSyncLocked(
-            reports = reports,
+        val allIncomingCrops = sanitizeReviewCrops(
+            reports.flatMap { it.reviewCrops } + extraReviewCrops,
+            enforcePerTabCap = false,
+        )
+        val autoAppliedHistoryIds = LinkedHashSet<String>()
+        val autoAppliedTabs = LinkedHashSet<String>()
+        val resolvedReviewCrops = ArrayList<AlbumReviewCropRecord>()
+
+        // 对齐上游 PR #1917：
+        // - 历史更正无 MAX 时仅自动补记收集，并把对应页签标为 guessed=true，绝不据此判定其他条目未收集；
+        // - 历史更正遇到 MAX 时不自动补记焕彩，而是预填名称并置 requiresMaxReview=true 等待人工复核。
+        for (crop in allIncomingCrops) {
+            val historyId = ocrCorrectionsMap[correctionKey(crop.tab, crop.rawText)]
+            val historySpecies = historyId?.let { catalog.byId[it] }
+            if (historySpecies != null) {
+                if (crop.hasMaxBadge) {
+                    resolvedReviewCrops.add(
+                        crop.copy(
+                            prefilledHistoryName = historySpecies.name,
+                            requiresMaxReview = true,
+                        ),
+                    )
+                } else {
+                    autoAppliedHistoryIds.add(historySpecies.id)
+                    autoAppliedTabs.add(canonicalTabKey(crop.tab))
+                }
+            } else {
+                resolvedReviewCrops.add(crop)
+            }
+        }
+
+        val adjustedReports = if (autoAppliedTabs.isEmpty()) {
+            reports
+        } else {
+            reports.map { report ->
+                if (canonicalTabKey(report.tabKey) in autoAppliedTabs) {
+                    report.copy(guessed = true)
+                } else {
+                    report
+                }
+            }
+        }
+
+        val rawProposal = evaluateSafeSyncLocked(
+            reports = adjustedReports,
             accountCertain = accountCertain,
             preScanMarkedIds = preScanMarkedIds,
             currentMarkedIds = null,
             keptMarksOverride = null,
             requiredTabsByCategory = requiredTabsByCategory,
         )
+
+        val resolvedRadiantIds = LinkedHashSet<String>()
+        for (report in adjustedReports) {
+            val kindHint = HarvestKind.fromWire(canonicalTabKey(report.tabKey))
+            if (report.radiantIds != null) {
+                for (id in report.radiantIds) {
+                    if (catalog.byId.containsKey(id)) resolvedRadiantIds.add(id)
+                }
+            } else {
+                for (raw in report.radiantNames) {
+                    val exact = catalog.findByNameOrAlias(raw.trim())
+                    if (exact != null && (kindHint == null || exact.harvestKind == kindHint)) {
+                        resolvedRadiantIds.add(exact.id)
+                    }
+                }
+            }
+        }
+        for (raw in extraRadiantNames) {
+            catalog.findByNameOrAlias(raw.trim())?.let { resolvedRadiantIds.add(it.id) }
+        }
+
         var addedToStore = 0
-        for (id in proposal.added) {
+        for (id in rawProposal.added) {
             if (catalog.byId.containsKey(id) && collectedSet.add(id)) {
                 addedToStore += 1
             }
         }
+        for (id in autoAppliedHistoryIds) {
+            if (catalog.byId.containsKey(id) && collectedSet.add(id)) {
+                addedToStore += 1
+            }
+        }
+        // 同步补记焕彩仅增补不清除（普通星级或模糊图绝不移除既有焕彩标记），且同步保证已收集
+        val newlyAddedRadiant = LinkedHashSet<String>()
+        for (id in resolvedRadiantIds) {
+            if (!catalog.byId.containsKey(id)) continue
+            if (collectedSet.add(id)) {
+                addedToStore += 1
+            }
+            if (radiantSet.add(id)) {
+                newlyAddedRadiant.add(id)
+            }
+        }
+
+        val cappedCrops = sanitizeReviewCrops(resolvedReviewCrops)
+        recentReviewCropsList.clear()
+        recentReviewCropsList.addAll(cappedCrops)
+
+        val proposal = rawProposal.copy(
+            added = rawProposal.added + autoAppliedHistoryIds + newlyAddedRadiant,
+            addedRadiant = newlyAddedRadiant,
+            pendingReviewCrops = cappedCrops,
+        )
+
         activeScanPreMarks = null
-        if (addedToStore > 0 || reports.isNotEmpty()) {
-            val now = clock()
+        val now = clock()
+        val cleanSkipped = skippedTabs.map { canonicalTabKey(it) }.filter { it.isNotEmpty() }.distinct()
+        if (addedToStore > 0 || newlyAddedRadiant.isNotEmpty() || reports.isNotEmpty() ||
+            cappedCrops.isNotEmpty() || cleanSkipped.isNotEmpty()
+        ) {
             lastSyncAtMs = now
             lastSyncSource = source
             updatedAtMs = now
+            lastSyncSummary = AlbumLastSyncSummary(
+                syncedAtMs = now,
+                addedCollectedCount = addedToStore,
+                addedRadiantCount = newlyAddedRadiant.size,
+                skippedTabs = cleanSkipped,
+                pendingReviewCropCount = cappedCrops.size,
+                pendingMaxReviewCount = cappedCrops.count { it.requiresMaxReview },
+            )
             persistLocked()
         }
         _pendingProposal.value = proposal.takeIf { it.requiresUserAttention }
@@ -379,8 +738,9 @@ class AlbumProgressStore(
         toKeep: Set<String>,
     ): AlbumStaleCleanupResult = synchronized(lock) {
         val sanitizedKeep = toKeep.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        // 写入时再次复查焕彩保护：已焕彩生物绝不随过期清理静默取消收集（对齐上游 PR #1917）
         val sanitizedRemove = toRemove.map { it.trim() }
-            .filter { it.isNotEmpty() && it !in sanitizedKeep }
+            .filter { it.isNotEmpty() && it !in sanitizedKeep && it !in radiantSet }
             .toSet()
 
         val prevCollected = LinkedHashSet(collectedSet)
@@ -481,8 +841,13 @@ class AlbumProgressStore(
 
     fun clearAll(): Boolean = synchronized(lock) {
         val prevCollected = LinkedHashSet(collectedSet)
+        val prevRadiant = LinkedHashSet(radiantSet)
+        val prevGlow = radiantGlowEnabled
         val prevKept = LinkedHashSet(keptMarksSet)
         val prevExtended = LinkedHashMap(extendedCategoriesMap)
+        val prevCorrections = LinkedHashMap(ocrCorrectionsMap)
+        val prevCrops = ArrayList(recentReviewCropsList)
+        val prevSummary = lastSyncSummary
         val prevCheckpoint = checkpoint
         val prevPreMarks = activeScanPreMarks
         val prevProposal = _pendingProposal.value
@@ -490,8 +855,13 @@ class AlbumProgressStore(
         val prevLastSyncSource = lastSyncSource
         val prevUpdatedAtMs = updatedAtMs
         collectedSet.clear()
+        radiantSet.clear()
+        radiantGlowEnabled = true
         keptMarksSet.clear()
         extendedCategoriesMap.clear()
+        ocrCorrectionsMap.clear()
+        recentReviewCropsList.clear()
+        lastSyncSummary = null
         checkpoint = null
         activeScanPreMarks = null
         _pendingProposal.value = null
@@ -501,8 +871,13 @@ class AlbumProgressStore(
         val ok = guard.clearAndUnblock(buildPayloadLocked(), nowMs = updatedAtMs)
         if (!ok) {
             collectedSet.addAll(prevCollected)
+            radiantSet.addAll(prevRadiant)
+            radiantGlowEnabled = prevGlow
             keptMarksSet.addAll(prevKept)
             extendedCategoriesMap.putAll(prevExtended)
+            ocrCorrectionsMap.putAll(prevCorrections)
+            recentReviewCropsList.addAll(prevCrops)
+            lastSyncSummary = prevSummary
             checkpoint = prevCheckpoint
             activeScanPreMarks = prevPreMarks
             _pendingProposal.value = prevProposal
@@ -683,9 +1058,18 @@ class AlbumProgressStore(
         kindFilter: HarvestKind? = null,
         collectionFilter: AlbumCollectionFilter = AlbumCollectionFilter.ALL,
         query: String = "",
+        radiantFilter: AlbumRadiantFilter = AlbumRadiantFilter.ALL,
     ): List<AlbumHandbookGroup> {
-        val collectedSnapshot = _state.value.collectedIds
-        return buildHandbookGroups(catalog, collectedSnapshot, kindFilter, collectionFilter, query)
+        val snap = _state.value
+        return buildHandbookGroups(
+            catalog = catalog,
+            collectedIds = snap.collectedIds,
+            kindFilter = kindFilter,
+            collectionFilter = collectionFilter,
+            query = query,
+            radiantIds = snap.radiantSpeciesIds,
+            radiantFilter = radiantFilter,
+        )
     }
 
     private data class SpeciesResolveOutcome(
@@ -792,9 +1176,14 @@ class AlbumProgressStore(
                 // 门禁 2：仅在账号 UID 确权时才提出过期清理
                 if (!accountCertain) continue
 
-                // 门禁 1 + 门禁 5（排除 skin-tone 与 keptMarks，且仅检视 preScanMarkedIds）
+                // 门禁 1 + 门禁 5（排除 skin-tone、keptMarks 与已焕彩物种，且仅检视 preScanMarkedIds）
                 for (id in effectiveKnown) {
-                    if (id in effectivePreScan && isCurrentlyMarked(id) && id !in effectiveKept && id !in readIds) {
+                    if (id in effectivePreScan &&
+                        isCurrentlyMarked(id) &&
+                        id !in effectiveKept &&
+                        id !in radiantSet &&
+                        id !in readIds
+                    ) {
                         if (staleIds.add(id)) {
                             staleItems.add(
                                 AlbumStaleItem(
@@ -833,9 +1222,11 @@ class AlbumProgressStore(
                     if (!accountCertain) continue
 
                     for (id in effectiveKnown) {
+                        // 对齐上游 PR #1917：已焕彩生物受保护，不列入过期取消收集清单
                         if (id in effectivePreScan &&
                             isCurrentlyMarked(id) &&
                             id !in effectiveKept &&
+                            id !in radiantSet &&
                             id !in tab.matchedIds
                         ) {
                             if (staleIds.add(id)) {
@@ -989,6 +1380,15 @@ class AlbumProgressStore(
         val topTotal = (rawObj?.get("total") as? JsonPrimitive)?.intOrNull
             ?: payload.counters["total"]?.toInt()
             ?: payload.extras["total"]?.toIntOrNull()
+        val topRadiantNames = (rawObj?.get("radiant_species") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+            .orEmpty()
+        val topReviewCrops = parseReviewCropsJson(rawObj?.get("unmatched_crops") as? JsonArray, fallbackTab = null)
+        val skippedTabs = payload.extras["skipped"]
+            ?.split(',', '|')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
 
         val reports = mutableListOf<AlbumTabSyncReport>()
         val tabsObj = rawObj?.get("tabs") as? JsonObject
@@ -1002,6 +1402,13 @@ class AlbumProgressStore(
                 val tabNames = (tabObj["names"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                     ?: emptyList()
+                val tabRadiant = (tabObj["radiant_species"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                    ?: emptyList()
+                val tabCrops = parseReviewCropsJson(
+                    tabObj["unmatched_crops"] as? JsonArray,
+                    fallbackTab = rawTabKey,
+                )
                 reports.add(
                     AlbumTabSyncReport(
                         tabKey = rawTabKey,
@@ -1010,6 +1417,8 @@ class AlbumProgressStore(
                         matchedNames = tabNames,
                         guessed = tabGuessed,
                         picked = tabPicked,
+                        radiantNames = tabRadiant,
+                        reviewCrops = tabCrops,
                     ),
                 )
             }
@@ -1037,30 +1446,161 @@ class AlbumProgressStore(
                         matchedNames = rawNames,
                         guessed = topGuessed,
                         picked = topPicked,
+                        radiantNames = topRadiantNames,
+                        reviewCrops = topReviewCrops,
                     ),
                 )
-            } else if (rawNames.isNotEmpty()) {
+            } else if (rawNames.isNotEmpty() || topRadiantNames.isNotEmpty() || topReviewCrops.isNotEmpty() || skippedTabs.isNotEmpty()) {
                 // 多分类扁平回退载荷缺少逐页签统计，仅做安全增补，不触发过期清理
-                applySyncNames(
-                    rawNames = rawNames,
-                    overwrite = false,
-                    source = "album_sync",
-                    categories = scannedCategories.mapNotNull { HarvestKind.fromWire(it) }.toSet().takeIf { it.isNotEmpty() },
-                )
+                if (rawNames.isNotEmpty()) {
+                    applySyncNames(
+                        rawNames = rawNames,
+                        overwrite = false,
+                        source = "album_sync",
+                        categories = scannedCategories.mapNotNull { HarvestKind.fromWire(it) }.toSet().takeIf { it.isNotEmpty() },
+                    )
+                }
+                if (topRadiantNames.isNotEmpty() || topReviewCrops.isNotEmpty() || skippedTabs.isNotEmpty()) {
+                    applySafeSync(
+                        reports = emptyList(),
+                        accountCertain = false,
+                        source = "album_sync",
+                        skippedTabs = skippedTabs,
+                        extraRadiantNames = topRadiantNames,
+                        extraReviewCrops = topReviewCrops,
+                    )
+                }
                 synchronized(lock) { activeScanPreMarks = null }
                 return
             }
         }
 
-        if (reports.isNotEmpty()) {
+        if (reports.isNotEmpty() || topRadiantNames.isNotEmpty() || topReviewCrops.isNotEmpty() || skippedTabs.isNotEmpty()) {
             applySafeSync(
                 reports = reports,
                 accountCertain = accountCertain,
                 source = "album_sync",
+                skippedTabs = skippedTabs,
+                extraRadiantNames = topRadiantNames,
+                extraReviewCrops = topReviewCrops,
             )
         } else {
             synchronized(lock) { activeScanPreMarks = null }
         }
+    }
+
+    private fun parseReviewCropsJson(
+        arr: JsonArray?,
+        fallbackTab: String?,
+    ): List<AlbumReviewCropRecord> {
+        if (arr == null || arr.isEmpty()) return emptyList()
+        val now = clock()
+        val parsed = ArrayList<AlbumReviewCropRecord>(arr.size)
+        for (elem in arr) {
+            val obj = elem as? JsonObject ?: continue
+            val rawText = nonBlankJsonString(obj, "raw_text") ?: continue
+            if (AlbumCropValidator.containsPlainNineDigitUid(rawText)) continue
+            val jpegBase64 = nonBlankJsonString(obj, "jpeg_base64") ?: continue
+            val tab = canonicalTabKey(nonBlankJsonString(obj, "tab") ?: fallbackTab.orEmpty()).ifEmpty { "fish" }
+            val suggested = nonBlankJsonString(obj, "suggested_name").orEmpty()
+            val guessed = parseBooleanFlag(obj["guessed"] as? JsonPrimitive, null) ?: false
+            val lowConfidence = parseBooleanFlag(obj["low_confidence"] as? JsonPrimitive, null) ?: false
+            val hasMax = parseBooleanFlag(obj["has_max"] as? JsonPrimitive, null)
+                ?: parseBooleanFlag(obj["has_max_badge"] as? JsonPrimitive, null)
+                ?: false
+            val width = (obj["width"] as? JsonPrimitive)?.intOrNull ?: 0
+            val height = (obj["height"] as? JsonPrimitive)?.intOrNull ?: 0
+            if (!AlbumCropValidator.isValidCropDimensions(width, height)) continue
+            if (!AlbumCropValidator.isValidJpegBase64(jpegBase64)) {
+                Timber.w("AlbumProgressStore: dropped invalid single-cell JPEG crop for tab=%s", tab)
+                continue
+            }
+            val cleanJpeg = jpegBase64.trim()
+            val cropId = buildReviewCropId(tab, rawText, hasMax, cleanJpeg)
+            parsed.add(
+                AlbumReviewCropRecord(
+                    id = cropId,
+                    tab = tab,
+                    rawText = rawText,
+                    suggestedName = suggested,
+                    guessed = guessed,
+                    lowConfidence = lowConfidence,
+                    hasMaxBadge = hasMax,
+                    width = width,
+                    height = height,
+                    jpegBase64 = cleanJpeg,
+                    capturedAtMs = now,
+                ),
+            )
+        }
+        return parsed
+    }
+
+    /** 混入原图内容 SHA-256 前 8 位十六进制，避免同页签两张不同裁剪图因 OCR 误读为相同文本而碰撞丢图。 */
+    private fun buildReviewCropId(
+        tab: String,
+        rawText: String,
+        hasMax: Boolean,
+        jpegBase64: String,
+    ): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(jpegBase64.trim().toByteArray(Charsets.UTF_8))
+        val hexChars = "0123456789abcdef"
+        val shortHash = buildString(8) {
+            for (i in 0 until 4) {
+                val b = digest[i].toInt() and 0xFF
+                append(hexChars[b ushr 4])
+                append(hexChars[b and 0x0F])
+            }
+        }
+        return "$tab:${rawText.trim()}:${if (hasMax) 1 else 0}:$shortHash"
+    }
+
+    private fun sanitizeReviewCrops(
+        crops: List<AlbumReviewCropRecord>,
+        enforcePerTabCap: Boolean = true,
+    ): List<AlbumReviewCropRecord> {
+        if (crops.isEmpty()) return emptyList()
+        val countByTab = HashMap<String, Int>()
+        val seenIds = LinkedHashSet<String>()
+        val result = ArrayList<AlbumReviewCropRecord>()
+        for (crop in crops) {
+            val cleanTab = canonicalTabKey(crop.tab).ifEmpty { "fish" }
+            val cleanRaw = crop.rawText.trim()
+            if (cleanRaw.isEmpty() || AlbumCropValidator.containsPlainNineDigitUid(cleanRaw)) continue
+            if (!AlbumCropValidator.isValidCropDimensions(crop.width, crop.height)) continue
+            if (!AlbumCropValidator.isValidJpegBase64(crop.jpegBase64)) continue
+            val cleanJpeg = crop.jpegBase64.trim()
+            val cleanId = crop.id.trim().ifEmpty { buildReviewCropId(cleanTab, cleanRaw, crop.hasMaxBadge, cleanJpeg) }
+            if (!seenIds.add(cleanId)) continue
+            if (enforcePerTabCap) {
+                val currentTabCount = countByTab[cleanTab] ?: 0
+                if (currentTabCount >= AlbumCropValidator.MAX_CROPS_PER_TAB) continue
+                countByTab[cleanTab] = currentTabCount + 1
+            }
+            result.add(
+                crop.copy(
+                    id = cleanId,
+                    tab = cleanTab,
+                    rawText = cleanRaw,
+                    jpegBase64 = cleanJpeg,
+                ),
+            )
+        }
+        return result
+    }
+
+    private fun refreshLastSyncPendingCountsLocked(
+        deltaAddedCollected: Int = 0,
+        deltaAddedRadiant: Int = 0,
+    ) {
+        val current = lastSyncSummary ?: return
+        lastSyncSummary = current.copy(
+            addedCollectedCount = current.addedCollectedCount + deltaAddedCollected,
+            addedRadiantCount = current.addedRadiantCount + deltaAddedRadiant,
+            pendingReviewCropCount = recentReviewCropsList.size,
+            pendingMaxReviewCount = recentReviewCropsList.count { it.requiresMaxReview },
+        )
     }
 
     private fun resolveDisplayName(id: String, displayMap: Map<String, String>): String =
@@ -1104,12 +1644,14 @@ class AlbumProgressStore(
 
     private fun publishLocked() {
         val snapshotIds = collectedSet.toSet()
+        val snapshotRadiantIds = radiantSet.toSet()
         val byKind = HANDBOOK_KIND_ORDER.map { kind ->
             val speciesOfKind = catalog.species.filter { it.harvestKind == kind }
             AlbumKindProgress(
                 kind = kind,
                 collected = speciesOfKind.count { it.id in snapshotIds },
                 total = speciesOfKind.size,
+                radiant = speciesOfKind.count { it.id in snapshotRadiantIds },
             )
         }
         _keptMarks.value = keptMarksSet.toSet()
@@ -1117,9 +1659,15 @@ class AlbumProgressStore(
             totalSpecies = catalog.species.size,
             collectedCount = snapshotIds.size,
             collectedIds = snapshotIds,
+            radiantCount = snapshotRadiantIds.size,
+            radiantSpeciesIds = snapshotRadiantIds,
+            radiantGlowEnabled = radiantGlowEnabled,
             byKind = byKind,
             extendedCategories = extendedCategoriesMap.toMap(),
             checkpoint = checkpoint,
+            recentReviewCrops = recentReviewCropsList.toList(),
+            ocrCorrections = ocrCorrectionsMap.toMap(),
+            lastSyncSummary = lastSyncSummary,
             lastSyncAtMs = lastSyncAtMs,
             lastSyncSource = lastSyncSource,
             updatedAtMs = updatedAtMs,
@@ -1132,9 +1680,14 @@ class AlbumProgressStore(
         lastSyncAtMs = lastSyncAtMs,
         lastSyncSource = lastSyncSource,
         collectedIds = collectedSet.toList(),
+        radiantSpeciesIds = radiantSet.toSet(),
+        radiantGlowEnabled = radiantGlowEnabled,
         checkpoint = checkpoint,
         extendedCategories = extendedCategoriesMap.toMap(),
         keptMarks = keptMarksSet.toSet(),
+        ocrCorrections = ocrCorrectionsMap.toMap(),
+        recentReviewCrops = recentReviewCropsList.toList(),
+        lastSyncSummary = lastSyncSummary,
     )
 
     private fun persistLocked(): Boolean = guard.save(buildPayloadLocked(), nowMs = clock())
@@ -1291,6 +1844,8 @@ class AlbumProgressStore(
             kindFilter: HarvestKind? = null,
             collectionFilter: AlbumCollectionFilter = AlbumCollectionFilter.ALL,
             query: String = "",
+            radiantIds: Set<String> = emptySet(),
+            radiantFilter: AlbumRadiantFilter = AlbumRadiantFilter.ALL,
         ): List<AlbumHandbookGroup> {
             val trimmedQuery = query.trim().lowercase()
             val speciesBySet = catalog.species.groupBy { it.set }
@@ -1310,13 +1865,16 @@ class AlbumProgressStore(
                     if (rawSpecies.isEmpty()) continue
                     val fullSlots = rawSpecies.mapIndexed { idx, sp ->
                         val slotNum = if (sp.slotIndex > 0) sp.slotIndex else idx + 1
+                        val isRadiant = sp.id in radiantIds
                         AlbumHandbookSlot(
                             species = sp,
                             slotNumber = slotNum,
-                            collected = sp.id in collectedIds,
+                            collected = sp.id in collectedIds || isRadiant,
+                            radiant = isRadiant,
                         )
                     }
                     val collectedInSet = fullSlots.count { it.collected }
+                    val radiantInSet = fullSlots.count { it.radiant }
                     val visible = fullSlots.filter { slot ->
                         val matchCollected = when (collectionFilter) {
                             AlbumCollectionFilter.ALL -> true
@@ -1324,6 +1882,12 @@ class AlbumProgressStore(
                             AlbumCollectionFilter.UNCOLLECTED -> !slot.collected
                         }
                         if (!matchCollected) return@filter false
+                        val matchRadiant = when (radiantFilter) {
+                            AlbumRadiantFilter.ALL -> true
+                            AlbumRadiantFilter.RADIANT -> slot.radiant
+                            AlbumRadiantFilter.NON_RADIANT -> !slot.radiant
+                        }
+                        if (!matchRadiant) return@filter false
                         if (trimmedQuery.isEmpty()) return@filter true
                         slot.species.name.lowercase().contains(trimmedQuery) ||
                             slot.species.nameEn.lowercase().contains(trimmedQuery) ||
@@ -1339,12 +1903,79 @@ class AlbumProgressStore(
                                 totalInSet = fullSlots.size,
                                 collectedInSet = collectedInSet,
                                 visibleSlots = visible,
+                                radiantInSet = radiantInSet,
                             ),
                         )
                     }
                 }
             }
             return result
+        }
+
+        internal fun correctionKey(tab: String, rawText: String): String {
+            val cleanTab = canonicalTabKey(tab).ifEmpty { "all" }
+            val cleanRaw = rawText.trim().lowercase()
+            return if (cleanRaw.isEmpty()) "" else "$cleanTab:$cleanRaw"
+        }
+
+        /** 针对 OCR 误读（如「2草鱼」），清洗前后噪点数字/标点并按精确/子串/编辑距离给出候选物种。 */
+        fun suggestSpeciesCandidates(
+            catalog: HarvestCatalog,
+            rawText: String,
+            tab: String? = null,
+            limit: Int = 5,
+        ): List<HarvestSpeciesSpec> {
+            if (catalog.species.isEmpty() || limit <= 0) return emptyList()
+            val trimmed = rawText.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            val kindHint = tab?.let { HarvestKind.fromWire(canonicalTabKey(it)) }
+            val stripped = trimmed.trim { ch ->
+                ch.isDigit() || ch.isWhitespace() || ch in setOf('.', '-', '_', ':', '/', '|', '[', ']', '(', ')')
+            }
+            val normRaw = HarvestCatalog.normalizeLookupText(trimmed)
+            val normStripped = HarvestCatalog.normalizeLookupText(stripped)
+
+            val scored = ArrayList<Pair<Int, HarvestSpeciesSpec>>()
+            val seen = LinkedHashSet<String>()
+            fun push(priority: Int, sp: HarvestSpeciesSpec) {
+                if (seen.add(sp.id)) {
+                    scored.add(priority to sp)
+                }
+            }
+
+            for (probe in listOf(stripped, trimmed)) {
+                if (probe.isBlank()) continue
+                catalog.findByNameOrAlias(probe)?.let { sp ->
+                    val bonus = if (kindHint == null || sp.harvestKind == kindHint) 0 else 2
+                    push(bonus, sp)
+                }
+            }
+
+            val pool = if (kindHint != null) {
+                catalog.speciesByKind(kindHint) + catalog.species.filter { it.harvestKind != kindHint }
+            } else {
+                catalog.species
+            }
+            for (sp in pool) {
+                val target = HarvestCatalog.normalizeLookupText(sp.name)
+                if (target.isEmpty()) continue
+                val sameKindPenalty = if (kindHint == null || sp.harvestKind == kindHint) 0 else 3
+                when {
+                    normStripped.isNotEmpty() && target == normStripped -> push(1 + sameKindPenalty, sp)
+                    normRaw.isNotEmpty() && (normRaw.contains(target) || target.contains(normRaw)) ->
+                        push(4 + sameKindPenalty, sp)
+                    normStripped.length >= 2 && (normStripped.contains(target) || target.contains(normStripped)) ->
+                        push(5 + sameKindPenalty, sp)
+                    normStripped.length >= 2 && isEditDistanceOne(normStripped, target) ->
+                        push(6 + sameKindPenalty, sp)
+                    normRaw.length >= 2 && isEditDistanceOne(normRaw, target) ->
+                        push(7 + sameKindPenalty, sp)
+                }
+            }
+            return scored
+                .sortedWith(compareBy<Pair<Int, HarvestSpeciesSpec>> { it.first }.thenBy { it.second.name.length })
+                .take(limit)
+                .map { it.second }
         }
 
         internal fun isEditDistanceOne(a: String, b: String): Boolean {
@@ -1542,6 +2173,93 @@ object AlbumProgressBus {
         val res = active.markSetCollected(setId, collected)
         syncFlowsLocked(active)
         res
+    }
+
+    fun setRadiant(speciesId: String, radiant: Boolean): Boolean = synchronized(lock) {
+        val active = store ?: return false
+        val res = active.setRadiant(speciesId, radiant)
+        syncFlowsLocked(active)
+        res
+    }
+
+    fun toggleRadiant(speciesId: String): Boolean = synchronized(lock) {
+        val active = store ?: return false
+        val res = active.toggleRadiant(speciesId)
+        syncFlowsLocked(active)
+        res
+    }
+
+    fun setRadiantGlowEnabled(enabled: Boolean) {
+        synchronized(lock) {
+            val active = store ?: return
+            active.setRadiantGlowEnabled(enabled)
+            syncFlowsLocked(active)
+        }
+    }
+
+    fun requestUncollect(
+        speciesIds: Collection<String>,
+        releaseRadiant: Boolean = false,
+    ): AlbumUncollectGuardResult = synchronized(lock) {
+        val active = store ?: return AlbumUncollectGuardResult.Applied(0)
+        val res = active.requestUncollect(speciesIds, releaseRadiant = releaseRadiant)
+        syncFlowsLocked(active)
+        res
+    }
+
+    fun uncollectSetWithGuard(
+        setId: String,
+        releaseRadiant: Boolean = false,
+    ): AlbumUncollectGuardResult = synchronized(lock) {
+        val active = store ?: return AlbumUncollectGuardResult.Applied(0)
+        val res = active.uncollectSetWithGuard(setId, releaseRadiant = releaseRadiant)
+        syncFlowsLocked(active)
+        res
+    }
+
+    fun applyCropCorrection(
+        cropId: String,
+        inputName: String,
+        confirmRadiant: Boolean = false,
+        usedInBatchIds: Set<String> = emptySet(),
+    ): AlbumCropCorrectionResult = synchronized(lock) {
+        val active = store ?: return AlbumCropCorrectionResult.CropNotFound
+        val res = active.applyCropCorrection(
+            cropId = cropId,
+            inputName = inputName,
+            confirmRadiant = confirmRadiant,
+            usedInBatchIds = usedInBatchIds,
+        )
+        syncFlowsLocked(active)
+        res
+    }
+
+    fun skipReviewCrop(cropId: String): Boolean = synchronized(lock) {
+        val active = store ?: return false
+        val res = active.skipReviewCrop(cropId)
+        syncFlowsLocked(active)
+        res
+    }
+
+    fun clearRecentReviewCrops() {
+        synchronized(lock) {
+            val active = store ?: return
+            active.clearRecentReviewCrops()
+            syncFlowsLocked(active)
+        }
+    }
+
+    fun suggestSpeciesCandidates(
+        rawText: String,
+        tab: String? = null,
+        limit: Int = 5,
+    ): List<HarvestSpeciesSpec> = synchronized(lock) {
+        val active = store
+        if (active != null) {
+            active.suggestSpeciesCandidates(rawText, tab, limit)
+        } else {
+            AlbumProgressStore.suggestSpeciesCandidates(catalogRef, rawText, tab, limit)
+        }
     }
 
     fun clearAll(): Boolean = synchronized(lock) {

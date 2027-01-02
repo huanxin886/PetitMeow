@@ -106,12 +106,13 @@ import kotlinx.coroutines.withContext
 private enum class RecipeWorkbenchTab {
     CATALOG,
     INVENTORY,
+    DISPOSAL,
 }
 
 /**
  * 菜谱工作台二级页：
  * 支持离线检索全部 165 道菜谱，按厨具/分类/品质/零稀有食材/仅看可做与体力/性价比/卖出收益多维筛选排序（#1633），
- * 并联动账号背包食材库存、多鱼分星级保留、自定义食材组与螃蟹防误烧护栏。
+ * 并联动账号背包食材库存、多鱼分星级保留、自定义食材组、螃蟹防误烧护栏与格连料理处置预选（#1510）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,6 +123,10 @@ fun RecipeWorkbenchScreen(
     collectionStore: RecipeCollectionStore? = null,
     onAddToCookingPlan: ((CookingRecipe, Int) -> Unit)? = null,
     onApplyCookingPlan: ((CookingPlanDocument) -> Unit)? = null,
+    onLaunchDishScan: (() -> Unit)? = null,
+    onLaunchDishPreselect: ((String) -> Unit)? = null,
+    isTaskRunning: Boolean = false,
+    onStopTask: (() -> Unit)? = null,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val context = LocalContext.current
@@ -171,6 +176,7 @@ fun RecipeWorkbenchScreen(
     val usableInventory = remember(backpackState, detailsCatalog) {
         effectiveBackpackStore.usableStockMap(detailsCatalog)
     }
+    val recipesByName = remember(rawRecipes) { rawRecipes.associateBy { it.name } }
     val entries = remember(rawRecipes, detailsCatalog, usableInventory, backpackState.crabGuardEnabled) {
         buildRecipeEntries(
             recipes = rawRecipes,
@@ -267,6 +273,11 @@ fun RecipeWorkbenchScreen(
                     onClick = { activeTab = RecipeWorkbenchTab.INVENTORY },
                     text = { Text(stringResource(R.string.recipe_workbench_tab_inventory)) },
                 )
+                Tab(
+                    selected = activeTab == RecipeWorkbenchTab.DISPOSAL,
+                    onClick = { activeTab = RecipeWorkbenchTab.DISPOSAL },
+                    text = { Text(stringResource(R.string.dish_sell_tab_label)) },
+                )
             }
 
             if (activeTab == RecipeWorkbenchTab.INVENTORY) {
@@ -287,6 +298,15 @@ fun RecipeWorkbenchScreen(
                     onSetIngredientCount = { id, star, count, starred ->
                         effectiveBackpackStore.setIngredientCount(id, star, count, starred)
                     },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (activeTab == RecipeWorkbenchTab.DISPOSAL) {
+                DishShopPanel(
+                    onLaunchDishScan = { onLaunchDishScan?.invoke() },
+                    onLaunchDishPreselect = { planJson -> onLaunchDishPreselect?.invoke(planJson) },
+                    recipesByName = recipesByName,
+                    isTaskRunning = isTaskRunning,
+                    onStopTask = onStopTask,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {

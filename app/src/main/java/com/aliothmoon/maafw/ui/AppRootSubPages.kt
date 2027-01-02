@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import org.koin.androidx.compose.koinViewModel
 import androidx.navigation.NamedNavArgument
@@ -54,6 +55,7 @@ import com.aliothmoon.maafw.mcp.McpSettingsScreen
 import com.aliothmoon.maafw.privileged.SystemPermission
 import com.aliothmoon.maafw.privileged.SystemPermissionRequester
 import com.aliothmoon.maafw.runner.RunPlanBuilder
+import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.schedule.AutoStartHelper
 import com.aliothmoon.maafw.schedule.ScheduleFixAction
 import com.aliothmoon.maafw.schedule.ScheduleIntent
@@ -106,13 +108,19 @@ internal const val TASK_CRAFT_QUEUE = "PetitCraftQueue"
 internal const val TASK_FLOWER_PLACEMENT = "PetitFlowerPlacement"
 internal const val TASK_VISIT_STAR_CODE = "PetitVisitStarCode"
 internal const val TASK_SHOP_ITEM_SCAN = "PetitShopItemScan"
+internal const val TASK_GLEN_SELL_DISHES = "PetitGlenSellDishes"
+internal const val TASK_NEIGHBOR_PREF_SCAN = "PetitNeighborPreferenceScan"
 internal const val OPTION_CRAFT_QUEUE_PLAN_JSON = "CraftQueue_PlanJson"
 internal const val OPTION_FLOWER_PLACEMENT_MODE = "FlowerPlacement_Mode"
 internal const val OPTION_FLOWER_PLACEMENT_PLAN_JSON = "FlowerPlacement_PlanJson"
+internal const val OPTION_GLEN_SELL_DISHES_MODE = "GlenSellDishes_Mode"
+internal const val OPTION_GLEN_SELL_DISHES_PLAN_JSON = "GlenSellDishes_PlanJson"
 internal const val OPTION_STAR_VISIT_CODE = "StarVisit_Code"
 internal const val FIELD_PLAN_JSON = "plan_json"
 internal const val FIELD_STAR_CODE = "star_code"
 internal const val FLOWER_PLACEMENT_MODE_PLACE = "place"
+internal const val GLEN_SELL_DISHES_MODE_SCAN = "scan"
+internal const val GLEN_SELL_DISHES_MODE_PRESELECT = "preselect"
 
 /** 二级页面：有自定义背景时自带一层同样的背景，随转场一起滑，盖住下面的主 tab */
 internal fun NavGraphBuilder.subPage(
@@ -309,6 +317,9 @@ internal fun NavGraphBuilder.registerAppSubPages(
             onJumpTarget = { target ->
                 dispatchChecklistJumpTarget(navController, target)
             },
+            onScanNeighborPreferences = {
+                onRunSingleTask(TASK_NEIGHBOR_PREF_SCAN, emptyMap())
+            },
         )
     }
     subPage(Routes.FLOWER_WORKBENCH) {
@@ -329,6 +340,7 @@ internal fun NavGraphBuilder.registerAppSubPages(
         val context = LocalContext.current
         val app = context.applicationContext as? MaaFwApp
         val snackbarHostState = remember { SnackbarHostState() }
+        val sessionUiState by viewModel.uiState.collectAsStateWithLifecycle()
         fun showWorkbenchMessage(message: String) {
             scope.launch {
                 snackbarHostState.currentSnackbarData?.dismiss()
@@ -339,6 +351,25 @@ internal fun NavGraphBuilder.registerAppSubPages(
             onBack = { navController.popBackStack() },
             backpackStore = app?.getOrCreateCookingBackpackStore(deferInitialLoad = true),
             snackbarHostState = snackbarHostState,
+            isTaskRunning = sessionUiState.runner.phase.isBusy,
+            onStopTask = { viewModel.onIntent(SessionIntent.Stop) },
+            onLaunchDishScan = {
+                onRunSingleTask(
+                    TASK_GLEN_SELL_DISHES,
+                    mapOf(
+                        OPTION_GLEN_SELL_DISHES_MODE to OptionValue.SingleCase(GLEN_SELL_DISHES_MODE_SCAN),
+                    ),
+                )
+            },
+            onLaunchDishPreselect = { planJson ->
+                onRunSingleTask(
+                    TASK_GLEN_SELL_DISHES,
+                    mapOf(
+                        OPTION_GLEN_SELL_DISHES_MODE to OptionValue.SingleCase(GLEN_SELL_DISHES_MODE_PRESELECT),
+                        OPTION_GLEN_SELL_DISHES_PLAN_JSON to OptionValue.Inputs(mapOf(FIELD_PLAN_JSON to planJson)),
+                    ),
+                )
+            },
             onAddToCookingPlan = { recipe, rounds ->
                 val uiState = viewModel.uiState.value
                 if (uiState.configurationLocked) {

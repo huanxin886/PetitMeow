@@ -41,6 +41,7 @@ internal enum class StatsSectionTab(@param:StringRes val labelRes: Int) {
     INSECT(R.string.harvest_tab_insect),
     PICKUP(R.string.pickup_tab_title),
     DAILY_TODO(R.string.daily_todo_tab_title),
+    NEIGHBOR_REPORT(R.string.neighbor_rpt_tab_title),
     ALBUM(R.string.album_tab_title),
 }
 

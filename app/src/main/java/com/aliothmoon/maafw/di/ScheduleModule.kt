@@ -17,6 +17,7 @@ import com.aliothmoon.maafw.stats.DailyTodoBus
 import com.aliothmoon.maafw.stats.FishingStatsBus
 import com.aliothmoon.maafw.stats.HarvestStatsBus
 import com.aliothmoon.maafw.stats.NeighborHandbookBus
+import com.aliothmoon.maafw.stats.NeighborReportBus
 import com.aliothmoon.maafw.stats.PickupStatsBus
 import kotlin.coroutines.cancellation.CancellationException
 import org.koin.android.ext.koin.androidContext
@@ -82,6 +83,7 @@ val scheduleModule = module {
                 // 若顺序反转会用恢复前内存里的旧待办覆写刚还原的 daily_todo.json。
                 DailyTodoBus.reload()
                 NeighborHandbookBus.reload()
+                NeighborReportBus.reload()
                 // 恢复完好蓝图索引后重新读盘：解除此前因 index.json 主备双损坏触发的写阻断并清错
                 runCatching { get<BlueprintPackStore>().loadIndex() }
                     .onFailure { Timber.w(it, "Failed to reload BlueprintPackStore index after full backup restore") }

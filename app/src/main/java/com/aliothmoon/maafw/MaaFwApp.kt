@@ -16,6 +16,7 @@ import com.aliothmoon.maafw.capability.capabilityModule
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.cooking.CookingBackpackStore
+import com.aliothmoon.maafw.cooking.DishDisposalScanBridge
 import com.aliothmoon.maafw.crafting.CraftQueueRuntimeStore
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.di.AppCoroutineScope
@@ -412,6 +413,11 @@ class MaaFwApp : Application() {
                 com.aliothmoon.maafw.stats.NeighborHandbookBus.initialize(
                     storageDir = File(statsRootDir, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_NEIGHBORS_DIR_NAME),
                 )
+                com.aliothmoon.maafw.stats.NeighborReportBus.initialize(
+                    storageDir = File(statsRootDir, com.aliothmoon.maafw.stats.AccountScopedStats.DEFAULT_NEIGHBORS_DIR_NAME),
+                    preferenceStoreProvider = { com.aliothmoon.maafw.ui.neighbor.NeighborDirectoryRuntime.preferenceStore(app) },
+                    directoryStoreProvider = { com.aliothmoon.maafw.ui.neighbor.NeighborDirectoryRuntime.directoryStore(app) },
+                )
             }.onFailure { Timber.w(it, "neighbor/todo store init failed") }
             settings.loaded.first { it }
             runCatching {
@@ -430,9 +436,12 @@ class MaaFwApp : Application() {
                         com.aliothmoon.maafw.stats.PickupStatsBus.switchStorageDir(dirs.pickupDir)
                         com.aliothmoon.maafw.stats.DailyTodoBus.switchStorageDir(dirs.dailyTodoDir)
                         com.aliothmoon.maafw.stats.NeighborHandbookBus.switchStorageDir(dirs.neighborsDir)
+                        com.aliothmoon.maafw.stats.NeighborReportBus.switchStorageDir(dirs.neighborsDir)
                         backpackStore.switchDir(dirs.backpackDir)
                         backpackInventoryStore.switchDir(dirs.backpackDir)
                         craftQueueRuntimeStore.switchDir(dirs.backpackDir)
+                        // 切号时清空进程级格连料理扫价快照，防止旧账号价格缓存残留并引发跨账号误预选
+                        DishDisposalScanBridge.clear()
                     },
                     onFirstRealAccountCreated = { accountKey, _, _, _ ->
                         // 首次识别到首个真实账号时，将旧默认账本无损合并过去，防止升级后数据看似清零

@@ -81,6 +81,7 @@ fun FishingStatsScreen(
     onBack: () -> Unit,
     onOpenLocalGallery: (() -> Unit)? = null,
     onJumpTarget: ((String) -> Unit)? = null,
+    onScanNeighborPreferences: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val rawSnapshot by FishingStatsBus.state.collectAsStateWithLifecycle()
@@ -89,6 +90,7 @@ fun FishingStatsScreen(
     val pickupSnapshot by com.aliothmoon.maafw.stats.PickupStatsBus.state.collectAsStateWithLifecycle()
     val todoSnapshot by com.aliothmoon.maafw.stats.DailyTodoBus.state.collectAsStateWithLifecycle()
     val neighborsSnapshot by com.aliothmoon.maafw.stats.NeighborHandbookBus.state.collectAsStateWithLifecycle()
+    val neighborReportSnapshot by com.aliothmoon.maafw.stats.NeighborReportBus.state.collectAsStateWithLifecycle()
     val todayKey = remember(rawSnapshot.updatedAtMs) { serverGameDayKey(System.currentTimeMillis()) }
     val currentYm = remember(todayKey) { parseYearMonthSafe(todayKey.take(7)) }
 
@@ -138,13 +140,20 @@ fun FishingStatsScreen(
     val albumCollectionFilter = remember(albumCollectionFilterName) {
         runCatching { AlbumCollectionFilter.valueOf(albumCollectionFilterName) }.getOrDefault(AlbumCollectionFilter.ALL)
     }
-    val albumGroups = remember(albumSnapshot.collectedIds, albumKindFilter, albumCollectionFilter, albumQuery) {
+    val albumGroups = remember(
+        albumSnapshot.collectedIds,
+        albumSnapshot.radiantSpeciesIds,
+        albumKindFilter,
+        albumCollectionFilter,
+        albumQuery,
+    ) {
         AlbumProgressStore.buildHandbookGroups(
             catalog = AlbumProgressBus.catalog(),
             collectedIds = albumSnapshot.collectedIds,
             kindFilter = albumKindFilter,
             collectionFilter = albumCollectionFilter,
             query = albumQuery,
+            radiantIds = albumSnapshot.radiantSpeciesIds,
         )
     }
 
@@ -439,6 +448,7 @@ fun FishingStatsScreen(
                 onRefresh = {
                     FishingStatsBus.reload()
                     HarvestStatsBus.reload()
+                    com.aliothmoon.maafw.stats.NeighborReportBus.reload()
                     Toast.makeText(context, R.string.fishing_stats_refreshed, Toast.LENGTH_SHORT).show()
                 },
                 onRequestClearAll = { showClearAllDialog = true },
@@ -605,6 +615,14 @@ fun FishingStatsScreen(
                             onNeighborFilterChange = { neighborFilterName = it.name },
                             onDraftTitleChange = { todoDraftTitle = it },
                             onJumpTarget = onJumpTarget,
+                        )
+                        return@LazyColumn
+                    }
+                    if (currentTab == StatsSectionTab.NEIGHBOR_REPORT) {
+                        neighborReportSection(
+                            snapshot = neighborReportSnapshot,
+                            todayKey = todayKey,
+                            onScanPreferences = onScanNeighborPreferences,
                         )
                         return@LazyColumn
                     }
