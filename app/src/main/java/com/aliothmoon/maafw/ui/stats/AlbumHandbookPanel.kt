@@ -32,12 +32,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -95,9 +93,11 @@ import com.aliothmoon.maafw.theme.LocalMaaPalette
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.OpaqueTheme
+import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 import kotlinx.coroutines.CancellationException
@@ -934,7 +934,7 @@ internal fun AlbumSpeciesDetailDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OutlinedButton(
+                        MaaOutlinedButton(
                             onClick = { AlbumProgressBus.toggleRadiant(sp.id) },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1169,7 +1169,7 @@ private fun AlbumReviewCropsBanner(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            Button(onClick = onOpenReview) {
+            MaaButton(onClick = onOpenReview) {
                 Text(text = stringResource(R.string.album_radiant_crop_banner_action))
             }
         }
@@ -1417,7 +1417,7 @@ internal fun AlbumCropReviewDialog(
                                         ) {
                                             Text(text = stringResource(R.string.album_radiant_crop_skip))
                                         }
-                                        Button(
+                                        MaaButton(
                                             onClick = {
                                                 when (
                                                     val res = AlbumProgressBus.applyCropCorrection(
@@ -1600,7 +1600,7 @@ private fun AlbumStalePendingBanner(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            Button(onClick = onReview) {
+            MaaButton(onClick = onReview) {
                 Text(text = stringResource(R.string.album_sync_stale_review_action))
             }
         }

@@ -45,7 +45,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -67,6 +66,7 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.living.LivingCatalog
 import com.aliothmoon.maafw.living.LivingCatalogId
 import com.aliothmoon.maafw.living.LivingWayOption
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 
 /**
@@ -280,7 +280,7 @@ internal fun LivingCatalogTab(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (state.catalogFilter.hasActiveFilters) {
-                        OutlinedButton(onClick = onResetFilters) {
+                        MaaOutlinedButton(onClick = onResetFilters) {
                             Text(stringResource(R.string.living_filter_reset))
                         }
                     }
@@ -727,7 +727,7 @@ private fun LivingItemDetailDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(
+                    MaaOutlinedButton(
                         onClick = onToggleWish,
                         modifier = Modifier.weight(1f),
                     ) {

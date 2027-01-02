@@ -29,7 +29,6 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -62,6 +61,7 @@ import com.aliothmoon.maafw.cooking.CookingScanUiSnapshot
 import com.aliothmoon.maafw.cooking.CookingScanUnresolvedSlot
 import com.aliothmoon.maafw.cooking.RecipeExploreHintItem
 import com.aliothmoon.maafw.cooking.RecipeExploreHintSummary
+import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -699,7 +699,7 @@ private fun RecipeExploreConfigCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Button(
+            MaaButton(
                 onClick = onStartExplore,
                 enabled = !isTaskRunning,
                 modifier = Modifier.weight(1f),

@@ -19,12 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -71,8 +69,10 @@ import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.OpaqueTheme
+import com.aliothmoon.maafw.ui.components.MaaButton
 import com.aliothmoon.maafw.ui.components.MaaCard
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
@@ -184,7 +184,7 @@ fun StatsJsonExportActionRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            OutlinedButton(
+            MaaOutlinedButton(
                 enabled = hasAnyData && !busy,
                 onClick = {
                     val (json, fileName) = buildCurrentJsonAndName()
@@ -201,7 +201,7 @@ fun StatsJsonExportActionRow(
                 Text(text = stringResource(R.string.stats_exp_btn_export_json))
             }
 
-            OutlinedButton(
+            MaaOutlinedButton(
                 enabled = hasAnyData && !busy,
                 onClick = {
                     busy = true
@@ -232,7 +232,7 @@ fun StatsJsonExportActionRow(
                 Text(text = stringResource(R.string.stats_exp_btn_share_json))
             }
 
-            OutlinedButton(
+            MaaOutlinedButton(
                 enabled = !isRunActive && !busy,
                 colors = ButtonDefaults.outlinedButtonColors(
                     contentColor = MaterialTheme.colorScheme.error,
@@ -461,7 +461,7 @@ fun SingleAccountClearConfirmDialog(
                         Text(text = stringResource(R.string.stats_exp_clear_next_step))
                     }
                 } else {
-                    Button(
+                    MaaButton(
                         enabled = !isRunActive && currentTarget != null,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
@@ -469,7 +469,7 @@ fun SingleAccountClearConfirmDialog(
                         ),
                         onClick = {
                             uidLookupInput = ""
-                            val target = currentTarget ?: return@Button
+                            val target = currentTarget ?: return@MaaButton
                             val manager = AccountScopedStatsBus.currentManager()
                             val result = if (manager != null) {
                                 StatsReportExporter.clearAccountByHashedKey(

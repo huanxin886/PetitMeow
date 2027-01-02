@@ -33,7 +33,6 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -41,7 +40,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.living.CraftEntry
+import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 
 /**
  * Tab 4：手工制造队列与收益试算。
@@ -99,7 +99,7 @@ internal fun LivingCraftQueueTab(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
+                MaaButton(
                     onClick = onLaunchCraftQueue,
                     enabled = state.craftQueueRows.isNotEmpty(),
                     modifier = Modifier.weight(1f),
@@ -112,7 +112,7 @@ internal fun LivingCraftQueueTab(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                OutlinedButton(onClick = { showPresetsDialog = true }) {
+                MaaOutlinedButton(onClick = { showPresetsDialog = true }) {
                     Icon(Icons.Outlined.Bookmarks, null, Modifier.size(16.dp))
                     Spacer(Modifier.size(4.dp))
                     Text(stringResource(R.string.living_craft_presets_btn))
@@ -440,7 +440,7 @@ internal fun LivingCraftQueueTab(
 
         if (displayedRanks.size < state.profitRankingRows.size) {
             item {
-                OutlinedButton(
+                MaaOutlinedButton(
                     onClick = { visibleRankCount += 30 },
                     modifier = Modifier.fillMaxWidth(),
                 ) {

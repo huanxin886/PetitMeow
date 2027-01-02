@@ -175,8 +175,9 @@ class GameServerSelectorAndWhitelistTest {
                 .pipelineOverrides.single()["PetitStopApp"]!!.jsonObject["package"]!!.jsonPrimitive.content,
         )
 
-        // 4. 全部 8 套预设兼容构建且保留向后兼容 key
-        assertEquals(8, def.templates.size)
+        // 4. 全部 9 套预设（含 AutoCook）兼容构建且保留向后兼容 key
+        assertEquals(9, def.templates.size)
+        assertTrue("Preset AutoCook should be registered", def.templates.any { it.name == "AutoCook" })
         for (preset in def.templates) {
             val created = ConfigurationResolver.createFromTemplate(def, preset.name)
             assertTrue("Preset ${preset.name} should instantiate cleanly", created != null)

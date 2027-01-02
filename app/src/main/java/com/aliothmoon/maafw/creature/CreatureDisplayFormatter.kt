@@ -1,8 +1,11 @@
 package com.aliothmoon.maafw.creature
 
-import android.content.Context
 import androidx.annotation.StringRes
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.i18n.UiText
+import com.aliothmoon.maafw.i18n.uiTextFromProject
+import com.aliothmoon.maafw.i18n.uiTextJoin
+import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.neighbor.GiftReaction
 import com.aliothmoon.maafw.stats.AlbumCollectionFilter
 import com.aliothmoon.maafw.stats.FishRarity
@@ -232,32 +235,34 @@ object CreatureDisplayFormatter {
     @StringRes
     fun highlightLabelRes(raw: String): Int? = HIGHLIGHT_LABEL_RES_BY_RAW[raw.trim()]
 
-    fun formatWhere(context: Context, raw: String): String {
+    fun formatWhere(raw: String): UiText {
         val resId = whereLabelRes(raw)
-        return if (resId != null) context.getString(resId) else raw.trim().ifEmpty { "-" }
+        return if (resId != null) uiTextOf(resId) else uiTextFromProject(raw.trim().ifEmpty { "-" })
     }
 
-    fun formatHabitat(context: Context, raw: String): String {
+    fun formatHabitat(raw: String): UiText {
         val resId = habitatLabelRes(raw)
-        return if (resId != null) context.getString(resId) else raw.trim().ifEmpty { "-" }
+        return if (resId != null) uiTextOf(resId) else uiTextFromProject(raw.trim().ifEmpty { "-" })
     }
 
-    fun formatTime(context: Context, raw: String): String = context.getString(timeLabelRes(raw))
+    fun formatTime(raw: String): UiText = uiTextOf(timeLabelRes(raw))
 
-    fun formatWeather(context: Context, raw: String): String = context.getString(weatherLabelRes(raw))
+    fun formatWeather(raw: String): UiText = uiTextOf(weatherLabelRes(raw))
 
-    fun formatSeasons(context: Context, seasons: List<String>): String {
-        if (seasons.isEmpty()) return context.getString(R.string.creature_wb_season_year_round)
-        return seasons.mapNotNull { raw ->
-            seasonWireLabelRes(raw)?.let(context::getString) ?: raw.trim().takeIf(String::isNotEmpty)
-        }.joinToString(" / ")
+    fun formatSeasons(seasons: List<String>): UiText {
+        if (seasons.isEmpty()) return uiTextOf(R.string.creature_wb_season_year_round)
+        val parts = seasons.mapNotNull { raw ->
+            seasonWireLabelRes(raw)?.let { uiTextOf(it) }
+                ?: raw.trim().takeIf(String::isNotEmpty)?.let(::uiTextFromProject)
+        }
+        return uiTextJoin(*parts.toTypedArray(), separator = " / ")
     }
 
-    fun formatSource(context: Context, raw: String): String =
-        sourceLabelRes(raw)?.let(context::getString) ?: raw
+    fun formatSource(raw: String): UiText =
+        sourceLabelRes(raw)?.let { uiTextOf(it) } ?: uiTextFromProject(raw)
 
-    fun formatHighlight(context: Context, raw: String): String =
-        highlightLabelRes(raw)?.let(context::getString) ?: raw
+    fun formatHighlight(raw: String): UiText =
+        highlightLabelRes(raw)?.let { uiTextOf(it) } ?: uiTextFromProject(raw)
 
     fun formatSpeciesName(spec: HarvestSpeciesSpec, languageTag: String): String {
         val norm = languageTag.trim().lowercase(Locale.ROOT)

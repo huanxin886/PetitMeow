@@ -36,7 +36,6 @@ import androidx.compose.material.icons.outlined.RestaurantMenu
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,7 +46,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -82,6 +80,8 @@ import com.aliothmoon.maafw.cooking.DishPreselectSummary
 import com.aliothmoon.maafw.cooking.DishPriceTierPlan
 import com.aliothmoon.maafw.cooking.DishScanProgress
 import com.aliothmoon.maafw.cooking.DishScanSnapshot
+import com.aliothmoon.maafw.ui.components.MaaButton
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.handbook.HandbookItemIcon
 import java.util.Locale
 
@@ -350,7 +350,7 @@ private fun EmptyDishScanCard(
                 textAlign = TextAlign.Center,
             )
             if (isTaskRunning && onStopTask != null) {
-                Button(
+                MaaButton(
                     onClick = onStopTask,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = scheme.error,
@@ -362,7 +362,7 @@ private fun EmptyDishScanCard(
                     Text(stringResource(R.string.dish_sell_stop))
                 }
             } else {
-                Button(
+                MaaButton(
                     onClick = onLaunchDishScan,
                     enabled = !isTaskRunning,
                 ) {
@@ -431,7 +431,7 @@ private fun DisposalPolicyCard(
                         Text(stringResource(R.string.dish_sell_stop), style = MaterialTheme.typography.labelMedium)
                     }
                 } else {
-                    OutlinedButton(
+                    MaaOutlinedButton(
                         onClick = onLaunchDishScan,
                         enabled = !isTaskRunning,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -705,7 +705,7 @@ private fun DisposalSummaryCard(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                Button(
+                MaaButton(
                     onClick = onLaunchPreselect,
                     enabled = !isTaskRunning && inputValid && sellCount > 0 && !staminaShortage,
                 ) {

@@ -91,6 +91,8 @@ import com.aliothmoon.maafw.creature.CreatureWeather
 import com.aliothmoon.maafw.creature.GameClockOverride
 import com.aliothmoon.maafw.creature.GameServerRegion
 import com.aliothmoon.maafw.creature.MultiNeighborCombinator
+import com.aliothmoon.maafw.i18n.asString
+import com.aliothmoon.maafw.i18n.uiTextJoin
 import com.aliothmoon.maafw.neighbor.GiftReaction
 import com.aliothmoon.maafw.stats.AccountScopedStatsBus
 import com.aliothmoon.maafw.stats.AlbumCollectionFilter
@@ -427,7 +429,6 @@ private fun CreatureBrowseTabContent(
     onOpenExcludeSheet: () -> Unit,
     onOpenNeighborGiftSheet: () -> Unit,
 ) {
-    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     var moreFiltersOpen by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
@@ -445,7 +446,7 @@ private fun CreatureBrowseTabContent(
     val habitatOptions = state.habitatOptions.map { hab ->
         HandbookFilterOption(
             value = hab,
-            label = CreatureDisplayFormatter.formatHabitat(context, hab),
+            label = CreatureDisplayFormatter.formatHabitat(hab).asString(),
         )
     }
     val rarityOptions = listOf(FishRarity.GOLD, FishRarity.PURPLE, FishRarity.NORMAL).map { rarity ->
@@ -1110,16 +1111,15 @@ private fun CreatureGridCard(
     onOpenDetail: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val palette = MaaTheme.palette
     val rarity = remember(spec.rarity) { FishRarity.fromWire(spec.rarity) }
     val tone = creatureRarityTone(rarity, palette)
     val name = remember(spec.id, languageTag) { CreatureDisplayFormatter.formatSpeciesName(spec, languageTag) }
-    val whereText = remember(spec.where, context) { CreatureDisplayFormatter.formatWhere(context, spec.where) }
-    val habitatText = remember(spec.habitat, context) { CreatureDisplayFormatter.formatHabitat(context, spec.habitat) }
-    val timeText = remember(spec.time, context) { CreatureDisplayFormatter.formatTime(context, spec.time) }
-    val weatherText = remember(spec.weather, context) { CreatureDisplayFormatter.formatWeather(context, spec.weather) }
+    val whereText = remember(spec.where) { CreatureDisplayFormatter.formatWhere(spec.where) }.asString()
+    val habitatText = remember(spec.habitat) { CreatureDisplayFormatter.formatHabitat(spec.habitat) }.asString()
+    val timeText = remember(spec.time) { CreatureDisplayFormatter.formatTime(spec.time) }.asString()
+    val weatherText = remember(spec.weather) { CreatureDisplayFormatter.formatWeather(spec.weather) }.asString()
 
     val cardShape = RoundedCornerShape(12.dp)
     Surface(
@@ -1223,17 +1223,16 @@ private fun CreatureListRowCard(
     onToggleCollected: () -> Unit,
     onOpenDetail: () -> Unit,
 ) {
-    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val palette = MaaTheme.palette
     val rarity = remember(spec.rarity) { FishRarity.fromWire(spec.rarity) }
     val tone = creatureRarityTone(rarity, palette)
     val name = remember(spec.id, languageTag) { CreatureDisplayFormatter.formatSpeciesName(spec, languageTag) }
-    val whereText = remember(spec.where, context) { CreatureDisplayFormatter.formatWhere(context, spec.where) }
-    val habitatText = remember(spec.habitat, context) { CreatureDisplayFormatter.formatHabitat(context, spec.habitat) }
-    val seasonText = remember(spec.seasons, context) { CreatureDisplayFormatter.formatSeasons(context, spec.seasons) }
-    val timeText = remember(spec.time, context) { CreatureDisplayFormatter.formatTime(context, spec.time) }
-    val weatherText = remember(spec.weather, context) { CreatureDisplayFormatter.formatWeather(context, spec.weather) }
+    val whereText = remember(spec.where) { CreatureDisplayFormatter.formatWhere(spec.where) }.asString()
+    val habitatText = remember(spec.habitat) { CreatureDisplayFormatter.formatHabitat(spec.habitat) }.asString()
+    val seasonText = remember(spec.seasons) { CreatureDisplayFormatter.formatSeasons(spec.seasons) }.asString()
+    val timeText = remember(spec.time) { CreatureDisplayFormatter.formatTime(spec.time) }.asString()
+    val weatherText = remember(spec.weather) { CreatureDisplayFormatter.formatWeather(spec.weather) }.asString()
 
     val shape = RoundedCornerShape(10.dp)
     Surface(
@@ -1904,7 +1903,6 @@ private fun CreatureDetailSheet(
     onJumpToStarsea: ((isletId: String, highlightCreatureId: String?) -> Unit)?,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val palette = MaaTheme.palette
     val collected = spec.id in state.collectedIds
@@ -2005,7 +2003,7 @@ private fun CreatureDetailSheet(
                         val errorTone = MaaTone(scheme.error, scheme.errorContainer)
                         spec.highlights.forEach { raw ->
                             MaaToneBadge(
-                                text = CreatureDisplayFormatter.formatHighlight(context, raw),
+                                text = CreatureDisplayFormatter.formatHighlight(raw).asString(),
                                 tone = errorTone,
                             )
                         }
@@ -2061,34 +2059,37 @@ private fun CreatureDetailSheet(
                     ) {
                         ConditionMetricTile(
                             label = stringResource(R.string.creature_wb_detail_area),
-                            value = CreatureDisplayFormatter.formatWhere(context, spec.where),
+                            value = CreatureDisplayFormatter.formatWhere(spec.where).asString(),
                             limited = false,
                         )
                         ConditionMetricTile(
                             label = stringResource(R.string.creature_wb_filter_habitat),
-                            value = CreatureDisplayFormatter.formatHabitat(context, spec.habitat),
+                            value = CreatureDisplayFormatter.formatHabitat(spec.habitat).asString(),
                             limited = false,
                         )
                         ConditionMetricTile(
                             label = stringResource(R.string.creature_wb_dim_season),
-                            value = CreatureDisplayFormatter.formatSeasons(context, spec.seasons),
+                            value = CreatureDisplayFormatter.formatSeasons(spec.seasons).asString(),
                             limited = spec.seasons.isNotEmpty(),
                         )
                         ConditionMetricTile(
                             label = stringResource(R.string.creature_wb_dim_time),
-                            value = CreatureDisplayFormatter.formatTime(context, spec.time),
+                            value = CreatureDisplayFormatter.formatTime(spec.time).asString(),
                             limited = spec.time.trim().lowercase(Locale.ROOT) != "all",
                         )
                         ConditionMetricTile(
                             label = stringResource(R.string.creature_wb_dim_weather),
-                            value = CreatureDisplayFormatter.formatWeather(context, spec.weather),
+                            value = CreatureDisplayFormatter.formatWeather(spec.weather).asString(),
                             limited = spec.weather.trim().lowercase(Locale.ROOT) != "all",
                         )
                     }
                     if (spec.sources.isNotEmpty()) {
-                        val sourcesText = spec.sources.joinToString(" · ") {
-                            CreatureDisplayFormatter.formatSource(context, it)
-                        }
+                        val sourcesText = remember(spec.sources) {
+                            uiTextJoin(
+                                *spec.sources.map(CreatureDisplayFormatter::formatSource).toTypedArray(),
+                                separator = " · ",
+                            )
+                        }.asString()
                         Text(
                             text = stringResource(R.string.creature_wb_detail_sources_fmt, sourcesText),
                             style = MaterialTheme.typography.bodySmall,
@@ -2307,7 +2308,7 @@ private fun buildActiveFilterChips(state: CreatureWorkbenchUiState): List<Handbo
             HandbookActiveFilterChip(
                 groupKey = "habInc",
                 itemKey = hab,
-                label = CreatureDisplayFormatter.formatHabitat(context, hab),
+                label = CreatureDisplayFormatter.formatHabitat(hab).asString(),
             ),
         )
     }
@@ -2316,7 +2317,7 @@ private fun buildActiveFilterChips(state: CreatureWorkbenchUiState): List<Handbo
             HandbookActiveFilterChip(
                 groupKey = "habExc",
                 itemKey = hab,
-                label = CreatureDisplayFormatter.formatHabitat(context, hab),
+                label = CreatureDisplayFormatter.formatHabitat(hab).asString(),
                 excluded = true,
             ),
         )

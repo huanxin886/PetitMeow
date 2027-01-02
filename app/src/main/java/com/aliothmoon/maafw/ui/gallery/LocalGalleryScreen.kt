@@ -52,7 +52,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -119,6 +118,7 @@ import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaChoiceChip
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
+import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaToneBadge
 import com.aliothmoon.maafw.ui.components.maaClickable
 import java.io.File
@@ -879,11 +879,11 @@ private fun GalleryBatchExportToolbar(
                     onClick = onToggleGroupByAccount,
                 )
                 if (isExporting) {
-                    OutlinedButton(onClick = onCancelExport) {
+                    MaaOutlinedButton(onClick = onCancelExport) {
                         Text(text = stringResource(R.string.dialog_cancel))
                     }
                 } else {
-                    OutlinedButton(
+                    MaaOutlinedButton(
                         enabled = visibleCount > 0,
                         onClick = onExport,
                     ) {
