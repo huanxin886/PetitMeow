@@ -11,6 +11,9 @@ import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.domain.RunConfigurationId
+import com.aliothmoon.maafw.domain.TaskLoopGrouping
+import com.aliothmoon.maafw.domain.TaskQueueDragSource
+import com.aliothmoon.maafw.domain.TaskQueueDropSlot
 import com.aliothmoon.maafw.domain.duplicate
 import com.aliothmoon.maafw.domain.duplicateTask
 import com.aliothmoon.maafw.domain.renameTask
@@ -132,12 +135,45 @@ internal class SessionConfigMutationHandler(
 
             is SessionIntent.MoveTask -> {
                 mutateConfiguration(intent.configurationId) { configuration ->
-                    val tasks = configuration.tasks.toMutableList()
-                    val index = tasks.indexOfFirst { it.instanceId == intent.taskInstanceId }
-                    if (index < 0) return@mutateConfiguration configuration
-                    val task = tasks.removeAt(index)
-                    tasks.add(intent.targetIndex.coerceIn(0, tasks.size), task)
-                    configuration.copy(tasks = tasks)
+                    val fromIndex = configuration.tasks.indexOfFirst { it.instanceId == intent.taskInstanceId }
+                    if (fromIndex < 0) return@mutateConfiguration configuration
+                    val toIndex = intent.targetIndex.coerceIn(0, configuration.tasks.lastIndex)
+                    val nextTasks = TaskLoopGrouping.moveLoopRows(configuration.tasks, fromIndex, toIndex)
+                    if (nextTasks === configuration.tasks) configuration else configuration.copy(tasks = nextTasks)
+                }
+            }
+
+            is SessionIntent.SetTaskLoop -> {
+                mutateConfiguration(intent.configurationId) { configuration ->
+                    val nextTasks = TaskLoopGrouping.setLoop(
+                        tasks = configuration.tasks,
+                        memberInstanceIds = intent.memberInstanceIds,
+                        loopId = intent.loopId,
+                        rounds = intent.rounds,
+                    )
+                    if (nextTasks === configuration.tasks) configuration else configuration.copy(tasks = nextTasks)
+                }
+            }
+
+            is SessionIntent.DropTaskInQueue -> {
+                mutateConfiguration(intent.configurationId) { configuration ->
+                    val nextTasks = TaskLoopGrouping.dropInQueue(
+                        tasks = configuration.tasks,
+                        source = TaskQueueDragSource.SingleTask(intent.taskInstanceId),
+                        slot = TaskQueueDropSlot(index = intent.targetIndex, loop = intent.targetLoop),
+                    )
+                    if (nextTasks === configuration.tasks) configuration else configuration.copy(tasks = nextTasks)
+                }
+            }
+
+            is SessionIntent.DropLoopGroupInQueue -> {
+                mutateConfiguration(intent.configurationId) { configuration ->
+                    val nextTasks = TaskLoopGrouping.dropInQueue(
+                        tasks = configuration.tasks,
+                        source = TaskQueueDragSource.LoopGroup(intent.loopId),
+                        slot = TaskQueueDropSlot(index = intent.targetIndex, loop = null),
+                    )
+                    if (nextTasks === configuration.tasks) configuration else configuration.copy(tasks = nextTasks)
                 }
             }
 
@@ -241,7 +277,12 @@ internal class SessionConfigMutationHandler(
             }
             config.copy(
                 configurations = config.configurations.map { rc ->
-                    if (rc.id == intent.configurationId) rc.copy(tasks = rc.tasks + added) else rc
+                    if (rc.id != intent.configurationId) {
+                        rc
+                    } else {
+                        val nextTasks = TaskLoopGrouping.insertTasks(rc.tasks, added, intent.targetLoop)
+                        if (nextTasks === rc.tasks) rc else rc.copy(tasks = nextTasks)
+                    }
                 },
             )
         }

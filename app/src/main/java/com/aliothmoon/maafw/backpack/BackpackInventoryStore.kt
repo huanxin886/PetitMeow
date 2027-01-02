@@ -29,6 +29,7 @@ class BackpackInventoryStore(
     initialDir: File,
     private val clock: () -> Long = System::currentTimeMillis,
     deferInitialLoad: Boolean = false,
+    private val microClock: () -> Long = InventoryMicrosecondClock::nowUs,
 ) {
     private val lock = Any()
     private val json = AppJson.DefaultEncoded
@@ -86,7 +87,9 @@ class BackpackInventoryStore(
     /**
      * 写入单页签扫描结果：
      * - 当 `unknown > 0 || !whole` 时，将上次扫描/手录见过而本次未出现的物品转入 `carried`，并保留最早的 `carriedAtMs`；
-     * - 当 `unknown == 0 && whole` 时，清空 `carried` 与 `edited`（未出现的同页签物品确认已用完）。
+     * - 当 `unknown == 0 && whole` 时，清空 `carried` 与 `edited`（未出现的同页签物品确认已用完），并推进 `wholeUs`；
+     * - 若传入 [startedAtUs]，在扫描期间被手改或增量结算过的条目（`calibratedUs >= startedAtUs || adjustedUs >= startedAtUs`）
+     *   将保持原样不被迟到扫描覆写。
      */
     fun applyScanResult(
         section: BagSectionId,
@@ -94,54 +97,110 @@ class BackpackInventoryStore(
         unknown: Int,
         whole: Boolean = (unknown == 0),
         nowMs: Long = clock(),
+        startedAtUs: Long? = null,
+        observedAtUs: Long = microClock(),
     ): Result<BackpackInventoryState> = applyBatchScanResult(
         scans = mapOf(section to BagSectionScanInput(items = items, unknown = unknown, whole = whole)),
         nowMs = nowMs,
+        startedAtUs = startedAtUs,
+        observedAtUs = observedAtUs,
     )
 
-    /** 一次原子写盘更新多个扫描页签，其余未扫描页签保持原样。 */
+    /** 一次原子写盘更新多个扫描页签与微秒级校准戳，其余未扫描页签保持原样。 */
     fun applyBatchScanResult(
         scans: Map<BagSectionId, BagSectionScanInput>,
         nowMs: Long = clock(),
+        startedAtUs: Long? = null,
+        observedAtUs: Long = microClock(),
     ): Result<BackpackInventoryState> {
         if (scans.isEmpty()) return Result.success(ensureLoaded())
         return updateState(nowMs) { cur ->
             val nextSections = LinkedHashMap<String, BagSectionState>(cur.sections)
+            var nextBalances = cur.balances
+            val calibratedTouched = LinkedHashMap<String, MutableSet<Int>>()
+
             for ((sectionId, input) in scans) {
-                val cleanItems = sanitizeItems(input.items)
+                val rawCleanItems = sanitizeItems(input.items)
                 val safeUnknown = input.unknown.coerceIn(0, MAX_COUNT)
                 val effectiveWhole = safeUnknown == 0 && input.whole
                 val previous = cur.sections[sectionId.key]
 
+                // 保护扫描启动后已被用户手改或制作/赠礼变更的物品，避免迟到扫描回滚更新的余额
+                val protectedIds = if (startedAtUs != null && startedAtUs > 0L) {
+                    collectProtectedIds(previous, cur.balances, startedAtUs)
+                } else {
+                    emptySet()
+                }
+
+                val mergedItems = LinkedHashMap<String, Int?>(rawCleanItems.size + protectedIds.size)
+                val nextEdited = LinkedHashMap<String, Long>()
+                val nextMinimum = LinkedHashSet<String>()
+
+                for ((id, count) in rawCleanItems) {
+                    if (id in protectedIds) continue
+                    mergedItems[id] = count
+                    if (count != null || sectionId == BagSectionId.FURNITURE || sectionId == BagSectionId.CLOTHING) {
+                        calibratedTouched.getOrPut(id) { LinkedHashSet() }.add(0)
+                    }
+                }
+                if (previous != null && protectedIds.isNotEmpty()) {
+                    for (id in protectedIds) {
+                        if (id in previous.items) {
+                            mergedItems[id] = previous.items[id]
+                        }
+                        previous.edited[id]?.let { nextEdited[id] = it }
+                        if (id in previous.minimum && id in mergedItems) {
+                            nextMinimum.add(id)
+                        }
+                    }
+                }
+
+                if (effectiveWhole) {
+                    nextBalances = nextBalances.withWhole(sectionId, observedAtUs)
+                    if (previous != null) {
+                        for (oldId in previous.items.keys + previous.carried.keys) {
+                            if (oldId !in protectedIds && oldId !in mergedItems) {
+                                calibratedTouched.getOrPut(oldId) { LinkedHashSet() }.add(0)
+                            }
+                        }
+                    }
+                }
+
                 val (carriedMap, carriedAt) = if (!effectiveWhole) {
-                    computeCarried(previous, cleanItems) ?: (emptyMap<String, Int?>() to null)
+                    computeCarried(previous, mergedItems, protectedIds) ?: (emptyMap<String, Int?>() to null)
                 } else {
                     emptyMap<String, Int?>() to null
                 }
 
                 nextSections[sectionId.key] = BagSectionState(
-                    items = cleanItems,
+                    items = mergedItems,
                     unknown = safeUnknown,
                     whole = effectiveWhole,
                     source = BagSectionState.SOURCE_SCAN,
                     updatedAtMs = nowMs,
                     carried = carriedMap,
                     carriedAtMs = carriedAt,
-                    edited = emptyMap(),
+                    edited = nextEdited,
+                    minimum = nextMinimum,
                 )
+            }
+
+            if (calibratedTouched.isNotEmpty()) {
+                nextBalances = nextBalances.withCalibratedBatch(calibratedTouched, observedAtUs)
             }
             cur.copy(
                 sections = nextSections,
                 updatedAtMs = nowMs,
+                balances = nextBalances,
             )
         }
     }
 
     /**
-     * 手动修改单页签单项物品件数（对齐上游 PR #1635 `edit_section`）：
-     * - `count == null || count <= 0`：从 `items` 与 `carried` 移除，并写入 `edited[itemId] = nowMs`，
-     *   使后续 `heldCount` 返回确认零 `HeldCount(0, 0)` 而非未知上界；
-     * - `count > 0`：写入 `items[itemId]`、移除 `carried[itemId]`、写入 `edited[itemId] = nowMs`；
+     * 手动修改单页签单项物品件数（对齐上游 PR #1635 `edit_section` + PR #1937 `calibrated_us` 推进）：
+     * - `count == null || count <= 0`：从 `items`、`carried`、`minimum` 移除，写入 `edited[itemId] = nowMs`
+     *   并推进 `balances.calibratedUs[itemId][0]`（清零校准戳保留在账本中，防旧扫描/旧制作复活）；
+     * - `count > 0`：写入 `items[itemId]`、移除 `carried`/`minimum`、写入 `edited` 并推进 `calibratedUs`；
      * - 若该页签从未扫描过，创建 `source = "manual"`、`whole = false` 的页签，未提及项保持未知；
      * - 若该页签曾扫描过，保留原扫描时间 `updatedAtMs`、`source` 与 `unknown`。
      */
@@ -150,6 +209,7 @@ class BackpackInventoryStore(
         itemId: String,
         count: Int?,
         nowMs: Long = clock(),
+        nowUs: Long = microClock(),
     ): Result<BackpackInventoryState> {
         val cleanId = itemId.trim()
         if (cleanId.isEmpty()) {
@@ -167,6 +227,7 @@ class BackpackInventoryStore(
             val nextItems = LinkedHashMap<String, Int?>(base.items)
             val nextCarried = LinkedHashMap<String, Int?>(base.carried)
             val nextEdited = LinkedHashMap<String, Long>(base.edited)
+            val nextMinimum = LinkedHashSet<String>(base.minimum)
 
             if (count == null || count <= 0) {
                 nextItems.remove(cleanId)
@@ -177,6 +238,7 @@ class BackpackInventoryStore(
                 nextItems[cleanId] = count.coerceIn(1, MAX_COUNT)
             }
             nextCarried.remove(cleanId)
+            nextMinimum.remove(cleanId)
             if (cleanId !in nextEdited && nextEdited.size >= MAX_ITEMS) {
                 throw IllegalStateException("Section ${section.key} exceeds max edited entries ($MAX_ITEMS)")
             }
@@ -189,11 +251,111 @@ class BackpackInventoryStore(
                 carried = nextCarried,
                 carriedAtMs = nextCarriedAt,
                 edited = nextEdited,
+                minimum = nextMinimum,
             )
             cur.copy(
                 sections = nextSections,
                 updatedAtMs = nowMs,
+                balances = cur.balances.withCalibrated(cleanId, listOf(0), nowUs),
             )
+        }
+    }
+
+    /**
+     * 记录一次仅推进 `adjustedUs`（绝不移动 `calibratedUs`）的增量变动，供赠礼/撤销等非替换操作使用。
+     */
+    fun recordAdjustment(
+        itemId: String,
+        levels: Set<Int> = setOf(0),
+        atUs: Long = microClock(),
+        nowMs: Long = clock(),
+    ): Result<BackpackInventoryState> {
+        val cleanId = itemId.trim()
+        if (cleanId.isEmpty() || levels.isEmpty()) return Result.success(ensureLoaded())
+        return updateState(nowMs) { cur ->
+            cur.copy(
+                updatedAtMs = nowMs,
+                balances = cur.balances.withAdjusted(cleanId, levels, atUs),
+            )
+        }
+    }
+
+    /**
+     * 对单页签已知库存应用增量偏移（如赠礼 `-1` 或撤回赠礼 `+1`）：
+     * 仅更新余额与 `adjustedUs`，**绝不推进 `calibratedUs`**，确保既有校准点与独立制作扣料语义不受破坏。
+     */
+    fun applyItemDelta(
+        section: BagSectionId,
+        itemId: String,
+        delta: Int,
+        nowMs: Long = clock(),
+        nowUs: Long = microClock(),
+    ): Result<BackpackInventoryState> {
+        val cleanId = itemId.trim()
+        if (cleanId.isEmpty() || delta == 0) return Result.success(ensureLoaded())
+        return updateState(nowMs) { cur ->
+            val existingSection = cur.sections[section.key] ?: return@updateState cur
+            val current = existingSection.items[cleanId] ?: return@updateState cur
+            val nextCount = (current + delta).coerceIn(0, MAX_COUNT)
+            val nextItems = LinkedHashMap<String, Int?>(existingSection.items)
+            val nextEdited = LinkedHashMap<String, Long>(existingSection.edited)
+            if (nextCount > 0) {
+                nextItems[cleanId] = nextCount
+            } else {
+                nextItems.remove(cleanId)
+            }
+            nextEdited[cleanId] = nowMs
+            val nextSections = LinkedHashMap<String, BagSectionState>(cur.sections)
+            nextSections[section.key] = existingSection.copy(
+                items = nextItems,
+                edited = nextEdited,
+            )
+            cur.copy(
+                sections = nextSections,
+                updatedAtMs = nowMs,
+                balances = cur.balances.withAdjusted(cleanId, listOf(0), nowUs),
+            )
+        }
+    }
+
+    /**
+     * 对当前账号账本执行单物品+星级区间的 [BalanceDecision] 裁决（`Apply` / `Covered` / `Review`）。
+     */
+    fun decide(
+        itemId: String,
+        levels: IntRange = 0..0,
+        startUs: Long,
+        endUs: Long,
+        includeAdjusted: Boolean = false,
+        cached: Boolean = false,
+    ): BalanceDecision {
+        val balances = ensureLoaded().balances
+        return InventoryBalanceLedger.decide(
+            calibratedUs = balances.calibratedUs,
+            adjustedUs = if (includeAdjusted) balances.adjustedUs else null,
+            itemId = itemId.trim(),
+            levels = levels,
+            startUs = startUs,
+            endUs = endUs,
+            cached = cached,
+        )
+    }
+
+    /**
+     * 在同一存储互斥锁内执行原子事务并一次性持久化 `sections` 与 `balances`（含结算游标）。
+     * 若 [transform] 返回与当前状态相同的引用（无实质变更），跳过写盘直接返回成功。
+     */
+    fun mutateAtomic(
+        nowMs: Long = clock(),
+        transform: (BackpackInventoryState) -> BackpackInventoryState,
+    ): Result<BackpackInventoryState> = synchronized(lock) {
+        if (!loadedFromDisk) reloadLocked()
+        val cur = _state.value
+        val next = runCatching { transform(cur) }.getOrElse { return@synchronized Result.failure(it) }
+        if (next === cur || next == cur) return@synchronized Result.success(cur)
+        guard.saveResult(next, nowMs = nowMs).map {
+            _state.value = next
+            next
         }
     }
 
@@ -253,6 +415,14 @@ class BackpackInventoryStore(
                     cleanEdited[id] = stamp.coerceAtLeast(0L)
                 }
             }
+            val cleanMinimum = LinkedHashSet<String>()
+            for (rawId in section.minimum) {
+                val id = rawId.trim()
+                val cnt = cleanItems[id]
+                if (id.isNotEmpty() && cnt != null && cnt > 0 && cleanMinimum.size < MAX_ITEMS) {
+                    cleanMinimum.add(id)
+                }
+            }
             val cleanWhole = if (cleanSource == BagSectionState.SOURCE_MANUAL) {
                 false
             } else {
@@ -267,13 +437,79 @@ class BackpackInventoryStore(
                 carried = cleanCarried,
                 carriedAtMs = if (cleanCarried.isEmpty()) null else (section.carriedAtMs ?: section.updatedAtMs),
                 edited = cleanEdited,
+                minimum = cleanMinimum,
             )
         }
         return BackpackInventoryState(
             schemaVersion = BackpackInventoryState.SCHEMA_VERSION,
             sections = cleanSections,
             updatedAtMs = parsed.updatedAtMs.coerceAtLeast(0L),
+            balances = sanitizeBalances(parsed.balances),
         )
+    }
+
+    private fun sanitizeBalances(raw: InventoryBalances): InventoryBalances {
+        val cleanCalibrated = sanitizeMicroMap(raw.calibratedUs)
+        val cleanAdjusted = sanitizeMicroMap(raw.adjustedUs)
+        val cleanWhole = LinkedHashMap<String, Long>()
+        for ((rawKey, ts) in raw.wholeUs) {
+            val sectionId = BagSectionId.parse(rawKey) ?: continue
+            if (ts > 0L) {
+                cleanWhole[sectionId.key] = ts
+            }
+        }
+        val cleanApplied = LinkedHashMap<String, SettlementCursor>()
+        for ((rawSource, cursor) in raw.applied) {
+            val source = rawSource.trim()
+            val session = cursor.session.trim()
+            if (source.isNotEmpty() && session.isNotEmpty() && cursor.batches > 0 && cursor.endUs > 0L) {
+                cleanApplied[source] = cursor.copy(session = session)
+            }
+        }
+        return InventoryBalances(
+            calibratedUs = cleanCalibrated,
+            adjustedUs = cleanAdjusted,
+            wholeUs = cleanWhole,
+            applied = cleanApplied,
+        )
+    }
+
+    private fun sanitizeMicroMap(raw: Map<String, List<Long>>): Map<String, List<Long>> {
+        if (raw.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, List<Long>>(minOf(raw.size, MAX_ITEMS))
+        for ((rawId, levels) in raw) {
+            if (out.size >= MAX_ITEMS) break
+            val id = rawId.trim()
+            if (id.isEmpty() || levels.size != INVENTORY_MAX_STARS || levels.any { it < 0L }) continue
+            if (levels.any { it > 0L }) {
+                out[id] = levels.toList()
+            }
+        }
+        return out
+    }
+
+    private fun collectProtectedIds(
+        previous: BagSectionState?,
+        balances: InventoryBalances,
+        startedAtUs: Long,
+    ): Set<String> {
+        val candidates = LinkedHashSet<String>()
+        if (previous != null) {
+            candidates.addAll(previous.items.keys)
+            candidates.addAll(previous.carried.keys)
+            candidates.addAll(previous.edited.keys)
+        }
+        candidates.addAll(balances.calibratedUs.keys)
+        candidates.addAll(balances.adjustedUs.keys)
+        val protected = LinkedHashSet<String>()
+        for (id in candidates) {
+            val cal = balances.calibratedFor(id)[0]
+            val adj = balances.adjustedFor(id)[0]
+            if (maxOf(cal, adj) >= startedAtUs) {
+                protected.add(id)
+            }
+        }
+        return protected
     }
 
     private fun sanitizeItems(raw: Map<String, Int?>): Map<String, Int?> {
@@ -299,6 +535,7 @@ class BackpackInventoryStore(
     private fun computeCarried(
         previous: BagSectionState?,
         newItems: Map<String, Int?>,
+        excludedIds: Set<String> = emptySet(),
     ): Pair<Map<String, Int?>, Long>? {
         if (previous == null) return null
         val kept = LinkedHashMap<String, Int?>()
@@ -307,7 +544,7 @@ class BackpackInventoryStore(
         fun absorb(sourceMap: Map<String, Int?>, stampMs: Long) {
             for ((id, count) in sourceMap) {
                 if (kept.size >= MAX_ITEMS) break
-                if (id !in newItems && id !in kept) {
+                if (id !in newItems && id !in excludedIds && id !in kept) {
                     kept[id] = count
                     oldest = if (oldest == null) stampMs else minOf(oldest!!, stampMs)
                 }

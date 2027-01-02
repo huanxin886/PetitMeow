@@ -1,0 +1,27 @@
+<resources>
+    <!-- #1925 自动流任务循环分组与 50 步撤销重做 -->
+    <string name="workflow_loop_undo">撤销</string>
+    <string name="workflow_loop_redo">重做</string>
+    <string name="workflow_loop_add_group">新建循环</string>
+    <string name="workflow_loop_group_title">循环执行</string>
+    <string name="workflow_loop_rounds_label">循环轮次</string>
+    <string name="workflow_loop_rounds_badge_fmt">×%1$d 轮</string>
+    <string name="workflow_loop_rounds_decrease">减少循环轮次</string>
+    <string name="workflow_loop_rounds_increase">增加循环轮次</string>
+    <string name="workflow_loop_rounds_range_hint_fmt">可设范围：%1$d–%2$d 轮（单组最多展开 200 份额外副本）</string>
+    <string name="workflow_loop_rounds_invalid_fmt">请输入 %1$d 到 %2$d 之间的整数</string>
+    <string name="workflow_loop_collapsed_summary_fmt">%1$d 项 · %2$d 轮</string>
+    <string name="workflow_loop_expand">展开循环组</string>
+    <string name="workflow_loop_collapse">折叠循环组</string>
+    <string name="workflow_loop_ungroup">解散循环</string>
+    <string name="workflow_loop_cancel_draft">取消空循环</string>
+    <string name="workflow_loop_add_task_into">添加任务到此循环</string>
+    <string name="workflow_loop_pick_first_task">选择首个循环任务</string>
+    <string name="workflow_loop_empty_hint">尚未加入任务，点击下方按钮向循环内添加任务。</string>
+    <string name="workflow_loop_detach_task">移出循环</string>
+    <string name="workflow_loop_move_group_up">整组上移</string>
+    <string name="workflow_loop_move_group_down">整组下移</string>
+    <string name="workflow_loop_limit_reached">超出单组 200 份额外副本上限，操作已取消</string>
+    <string name="workflow_loop_add_sheet_target_fmt">添加到循环（×%1$d 轮）</string>
+    <string name="workflow_loop_wrap_task">加入新循环</string>
+</resources>

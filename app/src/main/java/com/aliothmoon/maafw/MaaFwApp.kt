@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.cooking.CookingBackpackStore
 import com.aliothmoon.maafw.cooking.CookingScanBridge
 import com.aliothmoon.maafw.cooking.DishDisposalScanBridge
 import com.aliothmoon.maafw.cooking.RecipeCollectionStore
+import com.aliothmoon.maafw.crafting.CraftMaterialCatalog
 import com.aliothmoon.maafw.crafting.CraftQueueRuntimeStore
 import com.aliothmoon.maafw.dataset.DatasetCaptureBus
 import com.aliothmoon.maafw.di.AppCoroutineScope
@@ -165,6 +166,27 @@ class MaaFwApp : Application() {
     private val aggregatorIdentityStoreLock = Any()
     @Volatile
     private var aggregatorIdentityStoreInstance: AggregatorIdentityStore? = null
+
+    private val craftMaterialCatalogLock = Any()
+    @Volatile
+    private var craftMaterialCatalogInstance: CraftMaterialCatalog? = null
+
+    /** 懒加载进程级家具制作材料与配方目录：首次收到制作批次同步或按需查询时再解析 assets，零冷启同步 IO 开销。 */
+    fun getOrCreateCraftMaterialCatalog(): CraftMaterialCatalog? {
+        craftMaterialCatalogInstance?.let { return it }
+        return synchronized(craftMaterialCatalogLock) {
+            craftMaterialCatalogInstance ?: try {
+                CraftMaterialCatalog.fromAssets(assets).also {
+                    craftMaterialCatalogInstance = it
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Failed to load CraftMaterialCatalog from assets")
+                null
+            }
+        }
+    }
 
     /** 获取进程级聚合站身份、加密凭据与本地草稿仓库单例（统一供扫描桥与聚合站页面共享，避免双实例写盘覆写与流失步）。 */
     fun getOrCreateAggregatorIdentityStore(deferInitialLoad: Boolean = false): AggregatorIdentityStore {
@@ -501,6 +523,8 @@ class MaaFwApp : Application() {
                     backpackStoreProvider = ::getOrCreateBackpackInventoryStore,
                     craftQueueStoreProvider = ::getOrCreateCraftQueueRuntimeStore,
                     activeAccountKeyProvider = { AccountScopedStatsBus.registryState.value.activeAccountKey },
+                    cookingStoreProvider = ::getOrCreateCookingBackpackStore,
+                    materialCatalogProvider = ::getOrCreateCraftMaterialCatalog,
                 )
             }.onFailure { Timber.w(it, "backpack sync bus init failed") }
             runCatching { RedeemCodeSyncBus.initialize(koin.get()) }

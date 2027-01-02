@@ -80,6 +80,8 @@ data class CraftQueueRuntimeState(
     val settled: NotedCraft? = null,
     /** 最近已收尾或被切换归档的制作会话历史（上限 16，防止跨多轮会话的迟到报告重复扣减）。 */
     val recentSettled: List<NotedCraft> = emptyList(),
+    /** 最近一次制作批次库存结算是否检测到需人工重扫核对的耗材/成品异常（缺省 false 兼容旧存档）。 */
+    val lastReviewMaterials: Boolean = false,
     val updatedAtMs: Long = 0L,
 ) {
     companion object {
@@ -372,6 +374,14 @@ class CraftQueueRuntimeStore(
         }
     }
 
+    /** 显式记录最近一次自动制作库存结算的复核标记（由 [com.aliothmoon.maafw.runner.BackpackSyncBus] 写入）。 */
+    fun recordSettlementReview(needsReview: Boolean): Result<CraftQueueRuntimeState> = updateState { cur ->
+        if (cur.lastReviewMaterials == needsReview) cur else cur.copy(
+            lastReviewMaterials = needsReview,
+            updatedAtMs = clock(),
+        )
+    }
+
     /** 显式重置全部队列及会话记账并解除双损坏写保护。 */
     fun clearAll(): Result<CraftQueueRuntimeState> = synchronized(lock) {
         val empty = CraftQueueRuntimeState(updatedAtMs = clock())
@@ -415,6 +425,7 @@ class CraftQueueRuntimeStore(
             unsettled = sanitizeNoted(parsed.unsettled),
             settled = cleanSettled,
             recentSettled = sanitizeRecentSettled(parsed.recentSettled, cleanSettled),
+            lastReviewMaterials = parsed.lastReviewMaterials,
             updatedAtMs = parsed.updatedAtMs.coerceAtLeast(0L),
         )
     }

@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.privileged.WatchdogState
 import com.aliothmoon.maafw.domain.TaskCatalogGroup
+import com.aliothmoon.maafw.domain.TaskLoopGroup
 import com.aliothmoon.maafw.domain.ThemeMode
 import com.aliothmoon.maafw.theme.ThemeStyle
 import com.aliothmoon.maafw.i18n.UiText
@@ -129,6 +130,12 @@ data class SessionUiState(
     val experimentalTasksEnabled: Boolean = false,
     /** 当前会话内已确认过的实验性任务名集合（主界面与悬浮窗共享，跨 Tab/旋转不丢失） */
     val acknowledgedExperimentalTasks: Set<String> = emptySet(),
+    /** 当前激活配置的队列编辑历史是否可撤销（最多 50 步，忽略纯 UI 折叠/选中变化） */
+    val canUndoFlow: Boolean = false,
+    /** 当前激活配置的队列编辑历史是否可重做 */
+    val canRedoFlow: Boolean = false,
+    /** 当前激活配置尚未加入成员任务的空循环草稿列表（随撤销/重做同步恢复） */
+    val flowLoopDrafts: List<TaskLoopGroup> = emptyList(),
 ) {
     val remoteAccessGranted: Boolean
         get() = remoteAccess.isGranted(remoteAccess.configuredBackend)
@@ -253,11 +260,53 @@ sealed interface SessionIntent {
     ) : SessionIntent
     data class DeleteConfiguration(val id: RunConfigurationId) : SessionIntent
 
-    /** 每个名称追加独立 ConfiguredTask 实例（可重复 taskName） */
+    /** 每个名称追加独立 ConfiguredTask 实例（可重复 taskName）；[targetLoop] 非空时安全插入到对应循环组末尾。 */
     data class ConfirmAddTasks(
         val configurationId: RunConfigurationId,
         val orderedTaskNames: List<String>,
+        val targetLoop: TaskLoopGroup? = null,
     ) : SessionIntent
+
+    /** 设置或调整指定任务成员的循环分组；`rounds == 1` 表示解散循环分组并保留原任务。 */
+    data class SetTaskLoop(
+        val configurationId: RunConfigurationId,
+        val memberInstanceIds: Set<String>,
+        val loopId: String,
+        val rounds: Int,
+    ) : SessionIntent
+
+    /** 将单个任务安全放置到目标边界下标与目标循环（[targetLoop] 为 null 时移出为独立任务）。 */
+    data class DropTaskInQueue(
+        val configurationId: RunConfigurationId,
+        val taskInstanceId: String,
+        val targetIndex: Int,
+        val targetLoop: TaskLoopGroup? = null,
+    ) : SessionIntent
+
+    /** 将整组循环块安全移动到目标边界下标（不拆裂其他循环、不嵌套）。 */
+    data class DropLoopGroupInQueue(
+        val configurationId: RunConfigurationId,
+        val loopId: String,
+        val targetIndex: Int,
+    ) : SessionIntent
+
+    /** 在当前配置创建空循环草稿（参与 50 步撤销重做历史）。 */
+    data class CreateLoopDraft(
+        val configurationId: RunConfigurationId,
+        val loop: TaskLoopGroup,
+    ) : SessionIntent
+
+    /** 调整空循环草稿轮次；`rounds <= 1` 时取消该空草稿。 */
+    data class UpdateLoopDraft(
+        val configurationId: RunConfigurationId,
+        val loop: TaskLoopGroup,
+    ) : SessionIntent
+
+    /** 撤销当前配置最近一次队列语义编辑（最多 50 步）。 */
+    data object UndoFlowEdit : SessionIntent
+
+    /** 重做当前配置最近一次被撤销的队列语义编辑。 */
+    data object RedoFlowEdit : SessionIntent
 
     data class RemoveTask(
         val configurationId: RunConfigurationId,

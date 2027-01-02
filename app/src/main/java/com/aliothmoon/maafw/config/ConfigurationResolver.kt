@@ -280,6 +280,7 @@ object ConfigurationResolver {
                     missingDefinition = true,
                     unavailableReason = UnavailableReasons.missingDefinition(),
                     options = emptyList(),
+                    loop = configured.loop,
                 )
             } else {
                 val applicability = checkApplicability(definition, taskDefinition, controller, resourceName)
@@ -305,6 +306,7 @@ object ConfigurationResolver {
                     },
                     icon = taskDefinition.icon,
                     maturity = taskDefinition.maturity,
+                    loop = configured.loop,
                 )
             }
         }

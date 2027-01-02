@@ -3,11 +3,21 @@ package com.aliothmoon.maafw.runner
 import com.aliothmoon.maafw.backpack.BackpackInventoryStore
 import com.aliothmoon.maafw.backpack.BagSectionId
 import com.aliothmoon.maafw.backpack.BagSectionScanInput
+import com.aliothmoon.maafw.backpack.InventoryMicrosecondClock
+import com.aliothmoon.maafw.cooking.CookingBackpackStore
+import com.aliothmoon.maafw.crafting.CraftBatchReport
+import com.aliothmoon.maafw.crafting.CraftMaterialCatalog
+import com.aliothmoon.maafw.crafting.CraftMaterialReading
 import com.aliothmoon.maafw.crafting.CraftQueueRuntimeStore
 import com.aliothmoon.maafw.crafting.CraftReportLine
+import com.aliothmoon.maafw.crafting.CraftSettlementEngine
+import com.aliothmoon.maafw.crafting.CraftSettlementOutcome
 import io.github.huanxin886.petitmeow.core.json.AppJson
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -15,6 +25,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import timber.log.Timber
 
 /**
@@ -51,15 +62,29 @@ object BackpackSyncBus {
     @Volatile
     private var activeAccountKeyProvider: (() -> String?)? = null
 
+    @Volatile
+    private var cookingStoreProvider: (() -> CookingBackpackStore?)? = null
+
+    @Volatile
+    private var materialCatalogProvider: (() -> CraftMaterialCatalog?)? = null
+
+    private val _lastCraftSettlement = MutableStateFlow<CraftSettlementOutcome?>(null)
+    /** 最近一次 `craft_queue_sync` 批次结算结果（供 UI 或诊断监听 `needsReview` 提示重扫）。 */
+    val lastCraftSettlement: StateFlow<CraftSettlementOutcome?> = _lastCraftSettlement.asStateFlow()
+
     fun initialize(
         backpackStoreProvider: () -> BackpackInventoryStore?,
         craftQueueStoreProvider: () -> CraftQueueRuntimeStore? = { null },
         activeAccountKeyProvider: () -> String? = { null },
+        cookingStoreProvider: () -> CookingBackpackStore? = { null },
+        materialCatalogProvider: () -> CraftMaterialCatalog? = { null },
     ) {
         synchronized(lock) {
             this.backpackStoreProvider = backpackStoreProvider
             this.craftQueueStoreProvider = craftQueueStoreProvider
             this.activeAccountKeyProvider = activeAccountKeyProvider
+            this.cookingStoreProvider = cookingStoreProvider
+            this.materialCatalogProvider = materialCatalogProvider
         }
     }
 
@@ -69,6 +94,9 @@ object BackpackSyncBus {
             backpackStoreProvider = null
             craftQueueStoreProvider = null
             activeAccountKeyProvider = null
+            cookingStoreProvider = null
+            materialCatalogProvider = null
+            _lastCraftSettlement.value = null
         }
     }
 
@@ -184,7 +212,13 @@ object BackpackSyncBus {
         }
 
         if (scans.isEmpty()) return false
-        return store.applyBatchScanResult(scans)
+        val startedAtUs = obj.positiveLong("started_at_us")
+        val observedAtUs = obj.positiveLong("observed_at_us") ?: InventoryMicrosecondClock.nowUs()
+        return store.applyBatchScanResult(
+            scans = scans,
+            startedAtUs = startedAtUs,
+            observedAtUs = observedAtUs,
+        )
             .onFailure { err -> Timber.w(err, "BackpackSyncBus: applyBatchScanResult failed") }
             .isSuccess
     }
@@ -314,7 +348,11 @@ object BackpackSyncBus {
     }
 
     private fun handleCraftQueueSync(obj: JsonObject): Boolean {
-        val store = craftQueueStoreProvider?.invoke() ?: return false
+        val store = craftQueueStoreProvider?.invoke()
+        val backpackStore = backpackStoreProvider?.invoke()
+        val catalog = materialCatalogProvider?.invoke()
+        if (store == null && (backpackStore == null || catalog == null)) return false
+
         val session = obj.nonBlankString("session") ?: obj.nonBlankString("session_id")
         if (session == null) {
             Timber.w("BackpackSyncBus: craft_queue_sync missing session")
@@ -345,15 +383,103 @@ object BackpackSyncBus {
         }
         if (validLines.isEmpty() && !finished) return false
 
-        return store.applyCraftReport(
+        val queueUpdated = store?.applyCraftReport(
             session = session,
             run = run,
             lines = validLines,
             finished = finished,
-        )
-            .onFailure { err -> Timber.w(err, "BackpackSyncBus: applyCraftReport failed") }
-            .isSuccess
+        )?.onFailure { err -> Timber.w(err, "BackpackSyncBus: applyCraftReport failed") }
+            ?.isSuccess ?: false
+
+        // 当载荷附带 batches[] 且已注入库存仓库与家具配方目录时，幂等执行按批配方核验扣料入库
+        var settledOk = false
+        val rawBatches = obj["batches"] as? JsonArray
+        if (rawBatches != null && rawBatches.isNotEmpty() && backpackStore != null && catalog != null) {
+            val parsedBatches = parseCraftBatchReports(rawBatches)
+            if (parsedBatches != null) {
+                val outcome = CraftSettlementEngine.settleReport(
+                    session = session,
+                    lines = validLines,
+                    batches = parsedBatches,
+                    catalog = catalog,
+                    backpackStore = backpackStore,
+                    cookingStore = cookingStoreProvider?.invoke(),
+                )
+                _lastCraftSettlement.value = outcome
+                if (outcome.isSuccess) {
+                    settledOk = true
+                    store?.recordSettlementReview(outcome.needsReview)
+                } else {
+                    Timber.w("BackpackSyncBus: craft batch settlement failed error=%s", outcome.error)
+                }
+            } else {
+                Timber.w("BackpackSyncBus: malformed craft batches array; skipping material settlement")
+            }
+        }
+
+        return if (store != null) queueUpdated else settledOk
     }
+
+    private fun parseCraftBatchReports(batchesArr: JsonArray): List<CraftBatchReport>? {
+        val out = ArrayList<CraftBatchReport>(batchesArr.size)
+        for (el in batchesArr) {
+            val batchObj = el as? JsonObject ?: return null
+            val id = batchObj.nonBlankString("id")
+                ?: (batchObj["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it > 0 }?.toString()
+                ?: return null
+            val made = (batchObj["made"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: return null
+            val startUs = batchObj.positiveLong("start_us") ?: return null
+            val endUs = batchObj.positiveLong("end_us") ?: return null
+            val materialsArr = batchObj["materials"] as? JsonArray ?: return null
+            val readings = ArrayList<CraftMaterialReading>(materialsArr.size)
+            for (matEl in materialsArr) {
+                val parsed = parseCraftMaterialReading(matEl) ?: return null
+                readings.add(parsed)
+            }
+            out.add(
+                CraftBatchReport(
+                    id = id,
+                    made = made,
+                    startUs = startUs,
+                    endUs = endUs,
+                    materials = readings,
+                ),
+            )
+        }
+        return out
+    }
+
+    /** 兼容上游数组形态 `["碎木", 5, 669]`（held 可缺省或 null）与对象形态 `{"name":"碎木","need":5,"held":669}`。 */
+    private fun parseCraftMaterialReading(element: kotlinx.serialization.json.JsonElement): CraftMaterialReading? =
+        when (element) {
+            is JsonArray -> {
+                if (element.size < 2 || element.size > 3) return null
+                val name = (element[0] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()
+                    ?.takeIf(String::isNotEmpty) ?: return null
+                val need = (element[1] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                    ?.takeIf { it > 0 } ?: return null
+                val held: Int? = if (element.size == 2 || element[2] is JsonNull) {
+                    null
+                } else {
+                    (element[2] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                        ?.takeIf { it >= 0 } ?: return null
+                }
+                CraftMaterialReading(name = name, need = need, held = held)
+            }
+            is JsonObject -> {
+                val name = element.nonBlankString("name") ?: return null
+                val need = (element["need"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                    ?.takeIf { it > 0 } ?: return null
+                val heldEl = element["held"]
+                val held: Int? = when {
+                    heldEl == null || heldEl is JsonNull -> null
+                    heldEl is JsonPrimitive && !heldEl.isString -> heldEl.intOrNull?.takeIf { it >= 0 } ?: return null
+                    else -> return null
+                }
+                CraftMaterialReading(name = name, need = need, held = held)
+            }
+            else -> null
+        }
 
     private fun parseCraftReportLine(lineObj: JsonObject): CraftReportLine? {
         val id = lineObj.nonBlankString("id")
@@ -408,4 +534,7 @@ object BackpackSyncBus {
 
     private fun JsonObject.strictBoolean(key: String): Boolean? =
         (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+
+    private fun JsonObject.positiveLong(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIf { it > 0L }
 }

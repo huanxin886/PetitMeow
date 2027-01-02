@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
@@ -123,6 +124,7 @@ internal fun TaskRow(
     serverMismatchWarning: String? = null,
     showDragHandle: Boolean = true,
     onInspectError: (() -> Unit)? = null,
+    onDetachFromLoop: (() -> Unit)? = null,
 ) {
     val contentAlpha by animateFloatAsState(
         // 跳过的任务勾没勾都跑不了，不按勾选调淡
@@ -273,6 +275,14 @@ internal fun TaskRow(
                 enabled = !locked,
                 onClick = onRemove,
             )
+            if (onDetachFromLoop != null) {
+                CompactActionIcon(
+                    icon = Icons.Outlined.LinkOff,
+                    contentDescription = stringResource(R.string.workflow_loop_detach_task),
+                    enabled = !locked,
+                    onClick = onDetachFromLoop,
+                )
+            }
             if (showDragHandle) {
                 // 不用 IconButton：保留 MaaPressIndication 与 32dp 紧凑触控区
                 CompactActionIcon(

@@ -60,6 +60,7 @@ import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
 import com.aliothmoon.maafw.domain.TaskCatalogGroup
 import com.aliothmoon.maafw.domain.TaskCatalogItem
+import com.aliothmoon.maafw.domain.TaskLoopGroup
 import com.aliothmoon.maafw.domain.TaskMaturity
 import com.aliothmoon.maafw.domain.TaskMaturityFilter
 import com.aliothmoon.maafw.domain.countTaskMaturities
@@ -101,6 +102,7 @@ fun AddTasksSheet(
     locked: Boolean = false,
     onConfirm: (List<String>) -> Unit,
     onDismiss: () -> Unit,
+    targetLoop: TaskLoopGroup? = null,
     experimentalTasksEnabled: Boolean = false,
     acknowledgedExperimentalTasks: Set<String> = emptySet(),
     onAcknowledgeExperimentalTask: (String) -> Unit = {},
@@ -112,6 +114,7 @@ fun AddTasksSheet(
             locked = locked,
             onConfirm = onConfirm,
             onClose = onDismiss,
+            targetLoop = targetLoop,
             experimentalTasksEnabled = experimentalTasksEnabled,
             acknowledgedExperimentalTasks = acknowledgedExperimentalTasks,
             onAcknowledgeExperimentalTask = onAcknowledgeExperimentalTask,
@@ -131,6 +134,7 @@ internal fun AddTasksContent(
     onConfirm: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
     onClose: (() -> Unit)? = null,
+    targetLoop: TaskLoopGroup? = null,
     experimentalTasksEnabled: Boolean = false,
     acknowledgedExperimentalTasks: Set<String> = emptySet(),
     onAcknowledgeExperimentalTask: (String) -> Unit = {},
@@ -173,6 +177,20 @@ internal fun AddTasksContent(
     ) {
         if (onClose != null) {
             MaaSheetHeader(title = stringResource(R.string.tasks_add_task), onClose = onClose)
+        }
+        if (targetLoop != null) {
+            Surface(
+                shape = RoundedCornerShape(MaaTheme.style.radii.inner),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(R.string.workflow_loop_add_sheet_target_fmt, targetLoop.rounds),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = MaaDesignTokens.Spacing.sm, vertical = 6.dp),
+                )
+            }
         }
         OutlinedTextField(
                 value = query,

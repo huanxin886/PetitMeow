@@ -1,0 +1,27 @@
+<resources>
+    <!-- #1925 Auto-flow task loop grouping and 50-step undo/redo -->
+    <string name="workflow_loop_undo">Undo</string>
+    <string name="workflow_loop_redo">Redo</string>
+    <string name="workflow_loop_add_group">New Loop</string>
+    <string name="workflow_loop_group_title">Loop</string>
+    <string name="workflow_loop_rounds_label">Loop rounds</string>
+    <string name="workflow_loop_rounds_badge_fmt">×%1$d</string>
+    <string name="workflow_loop_rounds_decrease">Decrease loop rounds</string>
+    <string name="workflow_loop_rounds_increase">Increase loop rounds</string>
+    <string name="workflow_loop_rounds_range_hint_fmt">Allowed range: %1$d–%2$d rounds (up to 200 extra copies per group)</string>
+    <string name="workflow_loop_rounds_invalid_fmt">Enter an integer between %1$d and %2$d</string>
+    <string name="workflow_loop_collapsed_summary_fmt">%1$d tasks · %2$d rounds</string>
+    <string name="workflow_loop_expand">Expand loop group</string>
+    <string name="workflow_loop_collapse">Collapse loop group</string>
+    <string name="workflow_loop_ungroup">Ungroup loop</string>
+    <string name="workflow_loop_cancel_draft">Cancel empty loop</string>
+    <string name="workflow_loop_add_task_into">Add tasks to loop</string>
+    <string name="workflow_loop_pick_first_task">Pick first loop task</string>
+    <string name="workflow_loop_empty_hint">No tasks yet. Tap below to add tasks into this loop.</string>
+    <string name="workflow_loop_detach_task">Move out of loop</string>
+    <string name="workflow_loop_move_group_up">Move loop up</string>
+    <string name="workflow_loop_move_group_down">Move loop down</string>
+    <string name="workflow_loop_limit_reached">Exceeds the 200 extra-copy limit per loop; action cancelled</string>
+    <string name="workflow_loop_add_sheet_target_fmt">Adding to loop (×%1$d)</string>
+    <string name="workflow_loop_wrap_task">Wrap in loop</string>
+</resources>

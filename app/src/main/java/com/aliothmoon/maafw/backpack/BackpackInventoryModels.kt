@@ -1,9 +1,272 @@
 package com.aliothmoon.maafw.backpack
 
 import com.aliothmoon.maafw.cooking.CookingBackpackState
+import java.time.Instant
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+
+/** 每种物品最多区分的星级槽位数（无星级物品固定使用槽位 0，3 星级物品依次映射到槽位 0..2）。 */
+const val INVENTORY_MAX_STARS: Int = 3
+
+/**
+ * 进程级严格单调 UTC 微秒时钟（对齐上游 PR #1937 `maapetit-inventory/src/balance.rs` `now_us` / `over_us`）。
+ *
+ * 同一进程内跨线程每次调用都返回严格递增的唯一微秒时间戳，确保先读后扣或连续批次的区间绝不重叠。
+ */
+object InventoryMicrosecondClock {
+    private val lock = Any()
+    private var lastIssuedUs: Long = 0L
+
+    /** 返回当前 UTC 微秒时间戳（严格单调递增，进程内永不重复）。 */
+    fun nowUs(): Long = synchronized(lock) {
+        val instant = Instant.now()
+        val wallUs = (instant.epochSecond * 1_000_000L + instant.nano / 1_000L).coerceAtLeast(1L)
+        val next = maxOf(lastIssuedUs + 1L, wallUs)
+        lastIssuedUs = next
+        next
+    }
+
+    /**
+     * 计算扫描完成时间戳（微秒）：若扫描刚在 1 秒内结束，锚定到单调 [nowUsProvider] 防止毫秒级截断倒挂；
+     * 若是历史遗留扫描报告（超过 1 秒），保留其真实早期时间，避免后续制作/编辑被误判覆盖。
+     */
+    fun overUs(
+        timestampMs: Long,
+        nowUsProvider: () -> Long = ::nowUs,
+    ): Long {
+        val now = nowUsProvider()
+        if (timestampMs <= 0L) return now
+        val told = timestampMs.coerceAtLeast(0L) * 1_000L
+        return if (now >= told && now - told < 1_000_000L) now else told
+    }
+
+    /** 解析 RFC-3339 / ISO-8601 时间字符串并按 [overUs] 规则换算微秒时间戳。 */
+    fun overUsIso(
+        isoTimestamp: String?,
+        nowUsProvider: () -> Long = ::nowUs,
+    ): Long {
+        val now = nowUsProvider()
+        val trimmed = isoTimestamp?.trim().orEmpty()
+        if (trimmed.isEmpty()) return now
+        val told = try {
+            val instant = Instant.parse(trimmed)
+            (instant.epochSecond * 1_000_000L + instant.nano / 1_000L).coerceAtLeast(0L)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return now
+        }
+        return if (now >= told && now - told < 1_000_000L) now else told
+    }
+}
+
+/**
+ * 区间 `[startUs, endUs]` 与每物品每星级双时间戳比对后的裁决结果（对齐上游 `balance.rs` `Order`）。
+ *
+ * - [APPLY]：所有关联星级的历史标记均严格早于 `startUs`（或缓存命中 `cached && mark == endUs`），可安全落账；
+ * - [COVERED]：所有关联星级的历史标记均严格晚于 `endUs`，说明已有更新的校准覆盖，幂等跳过；
+ * - [REVIEW]：区间与校准/改库时间重叠、跨星级结论不一致或时间窗非法，保留原值并提示重新扫描核对。
+ */
+@Serializable
+enum class BalanceDecision {
+    @SerialName("apply")
+    APPLY,
+
+    @SerialName("covered")
+    COVERED,
+
+    @SerialName("review")
+    REVIEW,
+}
+
+/**
+ * 单来源串行结算幂等游标（对齐上游 PR #1941 `balance.rs` `Cursor`）。
+ *
+ * 与库存数据同盘原子写入：跨重启重放同一会话仅消费新增批次后缀；早于 `endUs` 的旧会话直接拒收。
+ */
+@Serializable
+data class SettlementCursor(
+    val session: String = "",
+    val batches: Int = 0,
+    val endUs: Long = 0L,
+    val review: Boolean = false,
+)
+
+/**
+ * 账号维度每物品每星级微秒双时间戳账本（对齐上游 PR #1937 + #1941 `balance.rs` `Balances`）。
+ *
+ * 不变量：
+ * - [calibratedUs]：仅在「替换型平衡点」（全量/局部扫描、手动改数、工作台读数替换）推进，赠礼/扣减绝不移动它；
+ * - [adjustedUs]：记录增量变更（自动制作扣料/入库、赠礼与撤销）时间，用来拦截迟到读数反推，但不阻断另一笔独立扣减；
+ * - [wholeUs]：干净整页扫描时间戳（如 `furniture`/`clothing`），用单时间戳证明未列出的家具在彼时为 0，无需把整本图鉴写进存档；
+ * - [applied]：按结算来源（如 `"craft"`）持久化串行游标，彻底防止跨重启重复扣料或入库。
+ */
+@Serializable
+data class InventoryBalances(
+    val calibratedUs: Map<String, List<Long>> = emptyMap(),
+    val adjustedUs: Map<String, List<Long>> = emptyMap(),
+    val wholeUs: Map<String, Long> = emptyMap(),
+    val applied: Map<String, SettlementCursor> = emptyMap(),
+) {
+    fun calibratedFor(itemId: String): List<Long> =
+        InventoryBalanceLedger.normalizeLevels(calibratedUs[itemId])
+
+    fun adjustedFor(itemId: String): List<Long> =
+        InventoryBalanceLedger.normalizeLevels(adjustedUs[itemId])
+
+    fun withCalibrated(itemId: String, levels: Iterable<Int>, atUs: Long): InventoryBalances =
+        copy(calibratedUs = InventoryBalanceLedger.calibrate(calibratedUs, itemId, levels, atUs))
+
+    fun withCalibratedBatch(touched: Map<String, Set<Int>>, atUs: Long): InventoryBalances {
+        if (touched.isEmpty() || atUs <= 0L) return this
+        var next = calibratedUs
+        for ((id, levels) in touched) {
+            next = InventoryBalanceLedger.calibrate(next, id, levels, atUs)
+        }
+        return copy(calibratedUs = next)
+    }
+
+    fun withAdjusted(itemId: String, levels: Iterable<Int>, atUs: Long): InventoryBalances =
+        copy(adjustedUs = InventoryBalanceLedger.calibrate(adjustedUs, itemId, levels, atUs))
+
+    fun withWhole(section: BagSectionId, atUs: Long): InventoryBalances {
+        if (atUs <= 0L) return this
+        val prev = wholeUs[section.key] ?: 0L
+        if (atUs <= prev) return this
+        return copy(wholeUs = wholeUs + (section.key to atUs))
+    }
+
+    fun withCursor(source: String, cursor: SettlementCursor): InventoryBalances {
+        val key = source.trim()
+        if (key.isEmpty()) return this
+        return copy(applied = applied + (key to cursor))
+    }
+}
+
+/**
+ * 每物品每星级微秒时间戳裁决与校准纯函数引擎（严格对齐上游 PR #1937 + #1941 `balance.rs`）。
+ */
+object InventoryBalanceLedger {
+    const val MAX_STARS: Int = INVENTORY_MAX_STARS
+    const val MAX_BALANCE_ITEMS: Int = 4096
+
+    val ZERO_LEVELS: List<Long> = listOf(0L, 0L, 0L)
+
+    fun normalizeLevels(raw: List<Long>?): List<Long> {
+        if (raw == null || raw.isEmpty()) return ZERO_LEVELS
+        return List(MAX_STARS) { idx -> raw.getOrElse(idx) { 0L }.coerceAtLeast(0L) }
+    }
+
+    /** 单调推进 [itemId] 指定星级槽位 `0 until MAX_STARS` 的微秒时间戳。 */
+    fun calibrate(
+        table: Map<String, List<Long>>,
+        itemId: String,
+        levels: Iterable<Int>,
+        atUs: Long,
+    ): Map<String, List<Long>> {
+        val id = itemId.trim()
+        if (id.isEmpty() || atUs <= 0L) return table
+        val existing = normalizeLevels(table[id])
+        val updated = existing.toMutableList()
+        var changed = false
+        for (level in levels) {
+            if (level in 0 until MAX_STARS && atUs > updated[level]) {
+                updated[level] = atUs
+                changed = true
+            }
+        }
+        if (!changed) return table
+        val next = LinkedHashMap<String, List<Long>>(table.size + 1)
+        next.putAll(table)
+        next[id] = updated.toList()
+        return next
+    }
+
+    /**
+     * 区间 `[startUs, endUs]` 裁决函数（精确移植上游 `balance.rs::decide`）：
+     * - 当 [adjustedUs] 为 `null` 时仅与替换型校准 [calibratedUs] 比对（适用于独立扣减判断）；
+     * - 当 [adjustedUs] 非空时取 `max(calibratedUs[i], adjustedUs[i])`（适用于读数覆盖判断，防迟到读数吞掉较新的赠礼或扣减）。
+     */
+    fun decide(
+        calibratedUs: Map<String, List<Long>>,
+        adjustedUs: Map<String, List<Long>>? = null,
+        itemId: String,
+        levels: IntRange,
+        startUs: Long,
+        endUs: Long,
+        cached: Boolean = false,
+    ): BalanceDecision {
+        if (startUs <= 0L || startUs > endUs || levels.isEmpty() || levels.first < 0 || levels.last >= MAX_STARS) {
+            return BalanceDecision.REVIEW
+        }
+        val replaced = normalizeLevels(calibratedUs[itemId])
+        val adjusted = normalizeLevels(adjustedUs?.get(itemId))
+        val marks = levels.map { i -> maxOf(replaced[i], adjusted[i]) }
+        return order(marks, startUs, endUs, cached)
+    }
+
+    /**
+     * 按星级语义裁决：`star == 0` 表示未知星级，覆盖全部 `0 until totalLevels`；
+     * `star in 1..MAX_STARS` 仅检查对应星级槽位 `star - 1`。
+     */
+    fun decideForStar(
+        calibratedUs: Map<String, List<Long>>,
+        adjustedUs: Map<String, List<Long>>? = null,
+        itemId: String,
+        star: Int,
+        totalLevels: Int = 1,
+        startUs: Long,
+        endUs: Long,
+        cached: Boolean = false,
+    ): BalanceDecision {
+        val safeTotal = totalLevels.coerceIn(1, MAX_STARS)
+        val range = when {
+            star == 0 -> 0 until safeTotal
+            star in 1..safeTotal -> (star - 1)..(star - 1)
+            else -> return BalanceDecision.REVIEW
+        }
+        return decide(
+            calibratedUs = calibratedUs,
+            adjustedUs = adjustedUs,
+            itemId = itemId,
+            levels = range,
+            startUs = startUs,
+            endUs = endUs,
+            cached = cached,
+        )
+    }
+
+    /**
+     * 成品入库区间裁决（对齐上游 PR #1941 `Balances::addition`）：
+     * 同时参考单物品 `calibratedUs[itemId][0]` 与整页完整扫描 `wholeUs[section.key]`，
+     * 防止早于完整扫描的旧制作批次在零库存整扫后重复入库。
+     */
+    fun decideAddition(
+        balances: InventoryBalances,
+        itemId: String,
+        section: BagSectionId,
+        startUs: Long,
+        endUs: Long,
+    ): BalanceDecision {
+        if (startUs <= 0L || startUs > endUs) return BalanceDecision.REVIEW
+        val itemMark = balances.calibratedFor(itemId)[0]
+        val wholeMark = balances.wholeUs[section.key]?.coerceAtLeast(0L) ?: 0L
+        return order(listOf(maxOf(itemMark, wholeMark)), startUs, endUs, cached = false)
+    }
+
+    private fun order(
+        marks: List<Long>,
+        startUs: Long,
+        endUs: Long,
+        cached: Boolean,
+    ): BalanceDecision = when {
+        marks.all { mark -> mark < startUs || (cached && mark == endUs) } -> BalanceDecision.APPLY
+        marks.all { mark -> mark > endUs } -> BalanceDecision.COVERED
+        else -> BalanceDecision.REVIEW
+    }
+}
 
 /**
  * 游戏背包六大页签枚举（按游戏内页签顺序排列，对齐上游 PR #1606 `bagLiving.ts` / `backpack_counts.rs`）。
@@ -77,6 +340,8 @@ data class BagSectionState(
     val carried: Map<String, Int?> = emptyMap(),
     val carriedAtMs: Long? = null,
     val edited: Map<String, Long> = emptyMap(),
+    /** 未知/过期基数上叠加已确认增量（如未扫家具页时自动制作产出）得到的下界条目，下一次明确读数或手改后清除。 */
+    val minimum: Set<String> = emptySet(),
 ) {
     val isManual: Boolean get() = source == SOURCE_MANUAL
 
@@ -97,6 +362,8 @@ data class BackpackInventoryState(
     val schemaVersion: Int = SCHEMA_VERSION,
     val sections: Map<String, BagSectionState> = emptyMap(),
     val updatedAtMs: Long = 0L,
+    /** 每物品每星级微秒级双时间戳账本与串行结算游标（缺省为空，兼容旧 v1 存档无缝升级）。 */
+    val balances: InventoryBalances = InventoryBalances(),
 ) {
     fun section(id: BagSectionId): BagSectionState? = sections[id.key]
 
@@ -240,11 +507,33 @@ data class BagShelves(
             val map = LinkedHashMap<BagSectionId, BagShelf>(BagSectionId.entries.size)
             for (sectionId in BagSectionId.entries) {
                 val state = inventory.sections[sectionId.key] ?: continue
+                val shelfCounts: Map<String, Int?>
+                val shelfRead: Map<String, Int>
+                if (state.minimum.isEmpty()) {
+                    shelfCounts = state.items
+                    shelfRead = emptyMap()
+                } else {
+                    val countsMap = LinkedHashMap<String, Int?>(state.items.size)
+                    val readMap = LinkedHashMap<String, Int>(state.minimum.size)
+                    for ((id, count) in state.items) {
+                        if (id in state.minimum && count != null && count > 0) {
+                            // 仅已知下界（如未知基数上制作入库）：counts 记 null + read 记下界，
+                            // 让 CraftMaterialCatalog.heldCount 自然推导出 HeldCount(known=count, possible=UNBOUNDED)
+                            countsMap[id] = null
+                            readMap[id] = count
+                        } else {
+                            countsMap[id] = count
+                        }
+                    }
+                    shelfCounts = countsMap
+                    shelfRead = readMap
+                }
                 map[sectionId] = BagShelf(
                     atMs = state.updatedAtMs,
                     unknown = state.unknown,
                     whole = state.whole,
-                    counts = state.items,
+                    counts = shelfCounts,
+                    read = shelfRead,
                     carried = state.carried,
                     carriedAtMs = state.carriedAtMs,
                     edited = state.edited,

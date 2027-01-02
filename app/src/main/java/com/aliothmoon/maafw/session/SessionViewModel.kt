@@ -8,7 +8,13 @@ import com.aliothmoon.maafw.config.ConfigurationResolver
 import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.config.withPasswordFieldsMarked
 import com.aliothmoon.maafw.domain.Diagnostic
+import com.aliothmoon.maafw.domain.FlowEditSnapshot
+import com.aliothmoon.maafw.domain.FlowHistory
+import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.domain.TaskLoopGroup
+import com.aliothmoon.maafw.domain.TaskLoopGrouping
+import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.domain.isPrivileged
 import com.aliothmoon.maafw.i18n.AppLocales
 import com.aliothmoon.maafw.i18n.uiTextFromProject
@@ -60,6 +66,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -110,6 +117,12 @@ class SessionViewModel(
 
     /** 当前会话内已确认过风险的实验性任务名集合（主界面与悬浮窗共享） */
     private val acknowledgedExperimentalTasks = MutableStateFlow<Set<String>>(emptySet())
+
+    /** 当前激活配置的 50 步有界撤销/重做历史与空循环草稿（仅在串行 intents 协程内读写，零竞态）。 */
+    private val flowHistory = FlowHistory()
+    private var flowHistoryScopeId: RunConfigurationId? = null
+    private var activeFlowDrafts: List<TaskLoopGroup> = emptyList()
+    private val _flowHistoryUi = MutableStateFlow(FlowHistoryUiState())
 
     private val stateAssembler = SessionStateAssembler()
 
@@ -201,6 +214,13 @@ class SessionViewModel(
         }
         .combine(acknowledgedExperimentalTasks) { base, acked ->
             base.copy(acknowledgedExperimentalTasks = acked)
+        }
+        .combine(_flowHistoryUi) { base, historyUi ->
+            base.copy(
+                canUndoFlow = historyUi.canUndo,
+                canRedoFlow = historyUi.canRedo,
+                flowLoopDrafts = historyUi.drafts,
+            )
         }
         .combine(previewPort.coordinateSource) { base, coordSource ->
             // 08-D: 后台模式将预览尺寸与 displayGeneration 原子绑定到同一坐标源，前台模式统一清空
@@ -519,9 +539,12 @@ class SessionViewModel(
             is SessionIntent.CreateFromTemplate,
             is SessionIntent.SelectConfiguration,
             is SessionIntent.DuplicateConfiguration,
-            is SessionIntent.RenameConfiguration,
-            is SessionIntent.UpdateConfiguration,
             is SessionIntent.DeleteConfiguration,
+            -> guarded {
+                configMutationHandler.handle(intent)
+                syncFlowHistoryWithConfig(configurationStore.data.first())
+            }
+
             is SessionIntent.ConfirmAddTasks,
             is SessionIntent.RemoveTask,
             is SessionIntent.DuplicateTask,
@@ -529,6 +552,53 @@ class SessionViewModel(
             is SessionIntent.ToggleTask,
             is SessionIntent.MoveTask,
             is SessionIntent.SetTaskOption,
+            is SessionIntent.SetTaskLoop,
+            is SessionIntent.DropTaskInQueue,
+            is SessionIntent.DropLoopGroupInQueue,
+            -> guarded {
+                syncFlowHistoryWithConfig(configurationStore.data.first())
+                configMutationHandler.handle(intent)
+                syncFlowHistoryWithConfig(configurationStore.data.first())
+            }
+
+            is SessionIntent.CreateLoopDraft -> guarded {
+                val config = configurationStore.data.first()
+                syncFlowHistoryWithConfig(config)
+                val activeConfig = config.configuration(config.activeConfigurationId)
+                if (activeConfig != null &&
+                    activeConfig.id == intent.configurationId &&
+                    intent.loop.id.isNotBlank() &&
+                    TaskLoopGrouping.validRounds(intent.loop.rounds, 1) &&
+                    activeFlowDrafts.none { it.id == intent.loop.id } &&
+                    activeConfig.tasks.none { it.loop?.id == intent.loop.id }
+                ) {
+                    activeFlowDrafts = activeFlowDrafts + intent.loop
+                    syncFlowHistoryWithConfig(config)
+                }
+            }
+
+            is SessionIntent.UpdateLoopDraft -> guarded {
+                val config = configurationStore.data.first()
+                syncFlowHistoryWithConfig(config)
+                if (config.activeConfigurationId == intent.configurationId) {
+                    val idx = activeFlowDrafts.indexOfFirst { it.id == intent.loop.id }
+                    if (idx >= 0) {
+                        activeFlowDrafts = when {
+                            intent.loop.rounds <= 1 -> activeFlowDrafts.filterIndexed { i, _ -> i != idx }
+                            TaskLoopGrouping.validRounds(intent.loop.rounds, 1) ->
+                                activeFlowDrafts.mapIndexed { i, item -> if (i == idx) intent.loop else item }
+                            else -> activeFlowDrafts
+                        }
+                        syncFlowHistoryWithConfig(config)
+                    }
+                }
+            }
+
+            SessionIntent.UndoFlowEdit -> guarded { applyFlowHistoryMove(redo = false) }
+            SessionIntent.RedoFlowEdit -> guarded { applyFlowHistoryMove(redo = true) }
+
+            is SessionIntent.RenameConfiguration,
+            is SessionIntent.UpdateConfiguration,
             is SessionIntent.SetGlobalOption,
             is SessionIntent.SetResourceOption,
             is SessionIntent.SetControllerOption,
@@ -738,6 +808,62 @@ class SessionViewModel(
     }
 
     private fun locked(): Boolean = runnerPort.state.value.phase.isBusy
+
+    /** 仅在串行 intents 协程内调用：按激活配置同步/重置 50 步撤销栈并清理已有成员的空循环草稿。 */
+    private fun syncFlowHistoryWithConfig(config: UserConfiguration) {
+        val active = config.configuration(config.activeConfigurationId)
+        if (active == null) {
+            flowHistoryScopeId = null
+            activeFlowDrafts = emptyList()
+            flowHistory.reset()
+            publishFlowHistoryUi()
+            return
+        }
+        if (flowHistoryScopeId != active.id) {
+            flowHistoryScopeId = active.id
+            activeFlowDrafts = emptyList()
+            flowHistory.reset(FlowEditSnapshot(tasks = active.tasks, drafts = emptyList()))
+            publishFlowHistoryUi()
+            return
+        }
+        val activeLoopIds = active.tasks.mapNotNull { it.loop?.id }.toSet()
+        activeFlowDrafts = activeFlowDrafts.filterNot { it.id in activeLoopIds }
+        flowHistory.record(FlowEditSnapshot(tasks = active.tasks, drafts = activeFlowDrafts))
+        publishFlowHistoryUi()
+    }
+
+    private suspend fun applyFlowHistoryMove(redo: Boolean) {
+        val config = configurationStore.data.first()
+        val activeId = config.activeConfigurationId ?: return
+        if (flowHistoryScopeId != activeId) {
+            syncFlowHistoryWithConfig(config)
+            return
+        }
+        val target = flowHistory.move(redo) ?: return
+        activeFlowDrafts = target.drafts
+        configurationStore.update { current ->
+            current.copy(
+                configurations = current.configurations.map { rc ->
+                    if (rc.id == activeId) rc.copy(tasks = target.tasks) else rc
+                },
+            )
+        }
+        publishFlowHistoryUi()
+    }
+
+    private fun publishFlowHistoryUi() {
+        _flowHistoryUi.value = FlowHistoryUiState(
+            canUndo = flowHistory.canUndo,
+            canRedo = flowHistory.canRedo,
+            drafts = activeFlowDrafts,
+        )
+    }
+
+    private data class FlowHistoryUiState(
+        val canUndo: Boolean = false,
+        val canRedo: Boolean = false,
+        val drafts: List<TaskLoopGroup> = emptyList(),
+    )
 
     private suspend fun reloadForLocale() {
         if (!locked()) {

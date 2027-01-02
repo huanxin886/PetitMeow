@@ -89,6 +89,8 @@ data class ResolvedConfiguredTask(
     val options: List<OptionEditorState>,
     val icon: String? = null,
     val maturity: TaskMaturity = TaskMaturity.STABLE,
+    /** 所属自动流循环分组；null 表示独立任务。 */
+    val loop: TaskLoopGroup? = null,
 ) {
     /** 这一轮跑不了，与勾没勾无关；保存的 enabled 不动，环境恢复后照旧 */
     val skipped: Boolean get() = !applicable || missingDefinition

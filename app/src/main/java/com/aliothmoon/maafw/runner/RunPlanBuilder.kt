@@ -18,6 +18,7 @@ import com.aliothmoon.maafw.domain.ProjectDefinition
 import com.aliothmoon.maafw.domain.RunConfiguration
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.TaskDefinition
+import com.aliothmoon.maafw.domain.TaskLoopGrouping
 import com.aliothmoon.maafw.domain.UnavailableReasons
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.domain.validateInputCandidate
@@ -451,8 +452,10 @@ object RunPlanBuilder {
         val skippedTasks = mutableListOf<SkippedTask>()
         val seenInstanceIds = HashSet<String>()
         val candidates = when (range) {
-            null -> runConfiguration.tasks
-            is TaskRange.From -> runConfiguration.tasks.dropWhile { it.instanceId != range.instanceId }
+            // 整轮运行与「从此处运行」均展开循环分组（对齐上游 PR #1925 taskRunFilter）；「仅运行此任务」只跑单条不展开。
+            null -> TaskLoopGrouping.materializeLoops(runConfiguration.tasks)
+            is TaskRange.From -> TaskLoopGrouping.materializeLoops(runConfiguration.tasks)
+                .dropWhile { it.instanceId != range.instanceId }
             is TaskRange.Only -> runConfiguration.tasks.filter { it.instanceId == range.instanceId }
         }
         for (configured in candidates) {

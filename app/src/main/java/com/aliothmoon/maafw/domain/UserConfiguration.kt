@@ -44,27 +44,28 @@ data class RunConfiguration(
     val runDurationLimitMinutes: Int? = null,
 )
 
-/** 保留任务设置与单独限时，配置与任务实例换新身份 */
+/** 保留任务设置与单独限时，配置、任务实例与循环分组均换新身份 */
 fun RunConfiguration.duplicate(
     id: RunConfigurationId,
     name: String,
 ): RunConfiguration = RunConfiguration(
     id = id,
     name = name,
-    tasks = tasks.map { it.copy(instanceId = newTaskInstanceId()) },
+    tasks = TaskLoopGrouping.remapLoopIds(
+        tasks.map { it.copy(instanceId = newTaskInstanceId()) },
+    ),
     presetName = presetName,
     runDurationLimitMinutes = runDurationLimitMinutes,
 )
 /**
- * 复制任务实例：新 instanceId，继承 taskName/启用/选项；customLabel 由调用方算好（含去重）传入，插在源后
+ * 复制任务实例：新 instanceId，继承 taskName/启用/选项与所在循环分组；customLabel 由调用方算好（含去重）传入，插在源后。
+ * 若源任务处于循环分组内且增加成员会超过 [TaskLoopGrouping.MAX_LOOP_COPIES] 上限，则拒绝复制返回原配置。
  */
 fun RunConfiguration.duplicateTask(taskInstanceId: String, customLabel: String): RunConfiguration {
-    val tasks = tasks.toMutableList()
-    val index = tasks.indexOfFirst { it.instanceId == taskInstanceId }
-    if (index < 0) return this
-    val source = tasks[index]
-    tasks.add(index + 1, source.copy(instanceId = newTaskInstanceId(), customLabel = customLabel))
-    return copy(tasks = tasks)
+    val source = tasks.firstOrNull { it.instanceId == taskInstanceId } ?: return this
+    val cloned = source.copy(instanceId = newTaskInstanceId(), customLabel = customLabel)
+    val nextTasks = TaskLoopGrouping.duplicateTask(tasks, taskInstanceId, cloned)
+    return if (nextTasks === tasks) this else copy(tasks = nextTasks)
 }
 
 /**
@@ -104,6 +105,10 @@ data class ConfiguredTask(
     val instanceId: String = newTaskInstanceId(),
     /** 按控制器名覆盖的启用状态（空则回退全局 [enabled]，对齐上游 MaaPetit #1285） */
     val enabledByController: Map<String, Boolean> = emptyMap(),
+    /** 所属自动流循环分组（对齐上游 MaaPetit #1925）；null 表示普通独立任务，缺省兼容旧存档。 */
+    val loop: TaskLoopGroup? = null,
+    /** 仅展开运行或导入还原阶段记录来源原任务 ID，常规配置持久化为 null。 */
+    val loopSource: String? = null,
 ) {
     fun isEnabledForController(controllerName: String?): Boolean =
         controllerName?.takeIf { it.isNotBlank() }?.let { enabledByController[it] } ?: enabled

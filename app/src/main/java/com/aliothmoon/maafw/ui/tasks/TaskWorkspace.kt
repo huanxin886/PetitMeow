@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.ResolvedRunConfiguration
+import com.aliothmoon.maafw.domain.TaskLoopGroup
 import com.aliothmoon.maafw.runner.ExecutionResult
 import com.aliothmoon.maafw.runner.LiveRunMetricsBus
 import com.aliothmoon.maafw.runner.LiveRunMetricsSnapshot
@@ -112,6 +113,8 @@ internal fun TaskWorkspace(
     val active = state.activeConfiguration
 
     var showAddTasks by rememberSaveable { mutableStateOf(false) }
+    var addTasksTargetLoopId by rememberSaveable { mutableStateOf<String?>(null) }
+    var addTasksTargetLoopRounds by rememberSaveable { mutableIntStateOf(0) }
     var editingTaskInstanceId by rememberSaveable { mutableStateOf<String?>(null) }
     var showConfigSheet by rememberSaveable { mutableStateOf(false) }
     var showRunLog by rememberSaveable { mutableStateOf(false) }
@@ -177,7 +180,11 @@ internal fun TaskWorkspace(
                 locked = locked,
                 logOpen = logOpen,
                 onSelectConfig = { showConfigSheet = true },
-                onAddTasks = { showAddTasks = true },
+                onAddTasks = {
+                    addTasksTargetLoopId = null
+                    addTasksTargetLoopRounds = 0
+                    showAddTasks = true
+                },
                 onToggleLog = {
                     showRunLog = !showRunLog
                     if (!showRunLog) logExpandedFull = false
@@ -231,7 +238,16 @@ internal fun TaskWorkspace(
                     onExportLogs = onExportLogs,
                     onOpenDiagnostics = { openDiagnostics(DIAG_TAB_SUMMARY, null) },
                     onIntent = onIntent,
-                    onRequestAddTasks = { showAddTasks = true },
+                    onRequestAddTasks = {
+                        addTasksTargetLoopId = null
+                        addTasksTargetLoopRounds = 0
+                        showAddTasks = true
+                    },
+                    onRequestAddTasksToLoop = { loop ->
+                        addTasksTargetLoopId = loop.id
+                        addTasksTargetLoopRounds = loop.rounds
+                        showAddTasks = true
+                    },
                     onEditTask = { editingTaskInstanceId = it },
                     groupLookup = groupLookup,
                     taskStatusLookup = taskStatusLookup,
@@ -242,6 +258,9 @@ internal fun TaskWorkspace(
                     onAcknowledgeExperimentalTask = { taskName ->
                         onIntent(SessionIntent.AcknowledgeExperimentalTask(taskName))
                     },
+                    canUndoFlow = state.canUndoFlow,
+                    canRedoFlow = state.canRedoFlow,
+                    loopDrafts = state.flowLoopDrafts,
                     modifier = Modifier.weight(if (logOpen) 0.44f else 1f),
                 )
             }
@@ -295,15 +314,33 @@ internal fun TaskWorkspace(
     }
 
     if (showAddTasks && active != null) {
+        val activeTargetLoop = addTasksTargetLoopId?.let { id ->
+            active.tasks.firstOrNull { it.loop?.id == id }?.loop
+                ?: state.flowLoopDrafts.firstOrNull { it.id == id }
+                ?: addTasksTargetLoopRounds.takeIf { it >= 2 }?.let { TaskLoopGroup(id = id, rounds = it) }
+        }
         CompositionLocalProvider(LocalExperimentalTasksEnabled provides state.experimentalTasksEnabled) {
             AddTasksSheet(
                 catalog = state.taskCatalog,
                 locked = locked,
+                targetLoop = activeTargetLoop,
                 onConfirm = { orderedNames ->
-                    onIntent(SessionIntent.ConfirmAddTasks(active.id, orderedNames))
+                    onIntent(
+                        SessionIntent.ConfirmAddTasks(
+                            configurationId = active.id,
+                            orderedTaskNames = orderedNames,
+                            targetLoop = activeTargetLoop,
+                        ),
+                    )
+                    addTasksTargetLoopId = null
+                    addTasksTargetLoopRounds = 0
                     showAddTasks = false
                 },
-                onDismiss = { showAddTasks = false },
+                onDismiss = {
+                    addTasksTargetLoopId = null
+                    addTasksTargetLoopRounds = 0
+                    showAddTasks = false
+                },
                 experimentalTasksEnabled = state.experimentalTasksEnabled,
                 acknowledgedExperimentalTasks = state.acknowledgedExperimentalTasks,
                 onAcknowledgeExperimentalTask = { taskName ->
@@ -845,6 +882,7 @@ private fun TaskWorkspaceBody(
     onOpenDiagnostics: () -> Unit,
     onIntent: (SessionIntent) -> Unit,
     onRequestAddTasks: () -> Unit,
+    onRequestAddTasksToLoop: (TaskLoopGroup) -> Unit,
     onEditTask: (String) -> Unit,
     groupLookup: Map<String, TaskGroupMeta>,
     taskStatusLookup: Map<String, TaskLastRunInfo>,
@@ -853,6 +891,9 @@ private fun TaskWorkspaceBody(
     experimentalTasksEnabled: Boolean,
     acknowledgedExperimentalTasks: Set<String>,
     onAcknowledgeExperimentalTask: (String) -> Unit,
+    canUndoFlow: Boolean,
+    canRedoFlow: Boolean,
+    loopDrafts: List<TaskLoopGroup>,
     modifier: Modifier = Modifier,
 ) {
     when {
@@ -886,6 +927,10 @@ private fun TaskWorkspaceBody(
             experimentalTasksEnabled = experimentalTasksEnabled,
             acknowledgedExperimentalTasks = acknowledgedExperimentalTasks,
             onAcknowledgeExperimentalTask = onAcknowledgeExperimentalTask,
+            canUndoFlow = canUndoFlow,
+            canRedoFlow = canRedoFlow,
+            loopDrafts = loopDrafts,
+            onRequestAddTasksToLoop = onRequestAddTasksToLoop,
             modifier = modifier.fillMaxSize(),
         )
     }

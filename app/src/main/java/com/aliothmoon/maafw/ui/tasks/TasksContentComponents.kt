@@ -57,8 +57,12 @@ import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
 import com.aliothmoon.maafw.domain.ResolvedRunConfiguration
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskCatalogGroup
+import com.aliothmoon.maafw.domain.TaskLoopGroup
+import com.aliothmoon.maafw.domain.TaskLoopGrouping
 import com.aliothmoon.maafw.domain.TaskMaturityFilter
+import com.aliothmoon.maafw.domain.TaskQueueRow
 import com.aliothmoon.maafw.domain.countTaskMaturities
+import com.aliothmoon.maafw.domain.newTaskInstanceId
 import com.aliothmoon.maafw.domain.requiresExperimentalGuardrail
 import com.aliothmoon.maafw.domain.uniqueCopyLabel
 import com.aliothmoon.maafw.runner.RunLogSnapshot
@@ -294,7 +298,7 @@ internal fun deriveTaskLastRunMap(
     return result
 }
 
-/** 全量任务列表与拖拽排序 */
+/** 全量任务列表、循环分组折叠/展开、50 步撤销重做与循环安全拖拽排序 */
 @Composable
 internal fun TaskList(
     active: ResolvedRunConfiguration,
@@ -310,75 +314,216 @@ internal fun TaskList(
     experimentalTasksEnabled: Boolean = false,
     acknowledgedExperimentalTasks: Set<String> = emptySet(),
     onAcknowledgeExperimentalTask: (String) -> Unit = {},
+    canUndoFlow: Boolean = false,
+    canRedoFlow: Boolean = false,
+    loopDrafts: List<TaskLoopGroup> = emptyList(),
+    onRequestAddTasksToLoop: ((TaskLoopGroup) -> Unit)? = null,
 ) {
     val copySuffix = stringResource(R.string.tasks_copy_suffix)
     val serverMismatchBadge = stringResource(R.string.tasks_start_app_server_mismatch_badge)
     var renamingTask by remember { mutableStateOf<ResolvedConfiguredTask?>(null) }
     var maturityFilter by rememberSaveable(active.id) { mutableStateOf(TaskMaturityFilter.ALL) }
     var pendingExperimentalTask by remember { mutableStateOf<ResolvedConfiguredTask?>(null) }
+    // 折叠态仅属于本地展示态（换行分隔字符串天然可 Saveable），切换配置重置，绝不污染 50 步撤销/重做历史栈
+    var collapsedLoopsRaw by rememberSaveable(active.id) { mutableStateOf("") }
+    val collapsedLoopIds = remember(collapsedLoopsRaw) {
+        if (collapsedLoopsRaw.isEmpty()) emptySet() else collapsedLoopsRaw.split('\n').filterTo(HashSet(), String::isNotEmpty)
+    }
 
-    if (active.tasks.isEmpty()) {
-        MaaEmptyState(
-            icon = Icons.Outlined.AddTask,
-            title = stringResource(R.string.tasks_empty_task_title),
-            hint = stringResource(R.string.tasks_empty_task_hint),
+    val createNewLoop: () -> Unit = {
+        val draft = TaskLoopGroup(id = newTaskInstanceId(), rounds = TaskLoopGrouping.MIN_LOOP_ROUNDS)
+        onIntent(SessionIntent.CreateLoopDraft(active.id, draft))
+        onRequestAddTasksToLoop?.invoke(draft)
+    }
+
+    if (active.tasks.isEmpty() && loopDrafts.isEmpty()) {
+        Column(
             modifier = modifier,
-            action = {
-                FilledTonalButton(onClick = onRequestAddTasks, enabled = !locked) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
-                    )
-                    Spacer(Modifier.width(MaaDesignTokens.Spacing.xs))
-                    Text(stringResource(R.string.tasks_add_task))
-                }
-            },
-        )
+            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+        ) {
+            if (canUndoFlow || canRedoFlow) {
+                FlowEditActionBar(
+                    canUndo = canUndoFlow,
+                    canRedo = canRedoFlow,
+                    locked = locked,
+                    onUndo = { onIntent(SessionIntent.UndoFlowEdit) },
+                    onRedo = { onIntent(SessionIntent.RedoFlowEdit) },
+                    onCreateLoop = createNewLoop,
+                )
+            }
+            MaaEmptyState(
+                icon = Icons.Outlined.AddTask,
+                title = stringResource(R.string.tasks_empty_task_title),
+                hint = stringResource(R.string.tasks_empty_task_hint),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                action = {
+                    FilledTonalButton(onClick = onRequestAddTasks, enabled = !locked) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(MaaDesignTokens.IconSize.sm),
+                        )
+                        Spacer(Modifier.width(MaaDesignTokens.Spacing.xs))
+                        Text(stringResource(R.string.tasks_add_task))
+                    }
+                },
+            )
+        }
         return
     }
 
-    // 拖拽用本地顺序，松手发 MoveTask；DataStore 回流后以权威顺序为准
-    val canonicalIds = remember(active.tasks) { active.tasks.map { it.instanceId } }
-    val canonicalState = rememberUpdatedState(canonicalIds)
-    var pendingOrder by remember(active.id) { mutableStateOf<List<String>?>(null) }
+    // 按顶层连续分组行构建稳定键（独立任务 "task:<id>" / 循环块 "loop:<id>"），保证拖拽不拆裂循环组
+    val canonicalRows = remember(active.tasks) {
+        TaskLoopGrouping.buildQueueRows(active.tasks) { it.loop }
+    }
+    val rowKeyOf: (TaskQueueRow<ResolvedConfiguredTask>) -> String = { row ->
+        when (row) {
+            is TaskQueueRow.Single -> "task:${row.task.instanceId}"
+            is TaskQueueRow.LoopBlock -> "loop:${row.loop.id}"
+        }
+    }
+    val canonicalRowKeys = remember(canonicalRows) { canonicalRows.map(rowKeyOf) }
+    val canonicalRowKeysState = rememberUpdatedState(canonicalRowKeys)
+    val canonicalRowsByKey = remember(canonicalRows) { canonicalRows.associateBy(rowKeyOf) }
+    val canonicalRowsByKeyState = rememberUpdatedState(canonicalRowsByKey)
+    var pendingRowKeys by remember(active.id) { mutableStateOf<List<String>?>(null) }
 
-    fun currentOrder(): List<String> {
-        val canonical = canonicalState.value
-        val pending = pendingOrder
+    fun currentRowKeys(): List<String> {
+        val canonical = canonicalRowKeysState.value
+        val pending = pendingRowKeys
         return if (pending != null && pending.toSet() == canonical.toSet()) pending else canonical
     }
 
     val listState = rememberLazyListState()
     val reorderableState = rememberReorderableLazyListState(listState) { from, to ->
-        pendingOrder = currentOrder().toMutableList().apply {
-            add(to.index, removeAt(from.index))
+        val keys = currentRowKeys()
+        if (from.index in keys.indices && to.index in keys.indices) {
+            pendingRowKeys = keys.toMutableList().apply {
+                add(to.index, removeAt(from.index))
+            }
         }
     }
-    val tasksById = remember(active.tasks) { active.tasks.associateBy { it.instanceId } }
     val maturityCounts = remember(active.tasks) {
         countTaskMaturities(active.tasks.map { it.maturity })
     }
     val isFiltering = maturityFilter != TaskMaturityFilter.ALL
-    val orderedIds = currentOrder()
-    val visibleIds = remember(orderedIds, tasksById, maturityFilter) {
+    val orderedRows = remember(currentRowKeys(), canonicalRowsByKey) {
+        currentRowKeys().mapNotNull { canonicalRowsByKey[it] }
+    }
+    val visibleRows = remember(orderedRows, maturityFilter) {
         if (maturityFilter == TaskMaturityFilter.ALL) {
-            orderedIds
+            orderedRows
         } else {
-            orderedIds.filter { id -> tasksById[id]?.let { maturityFilter.matches(it.maturity) } == true }
+            orderedRows.mapNotNull { row ->
+                when (row) {
+                    is TaskQueueRow.Single ->
+                        if (maturityFilter.matches(row.task.maturity)) row else null
+                    is TaskQueueRow.LoopBlock -> {
+                        val kept = row.tasks.filter { maturityFilter.matches(it.maturity) }
+                        if (kept.isEmpty()) null else row.copy(tasks = kept)
+                    }
+                }
+            }
         }
+    }
+
+    fun dispatchTopLevelRowDrop(rowKey: String) {
+        val canonical = canonicalRowKeysState.value
+        val originRowIndex = canonical.indexOf(rowKey)
+        val targetRowIndex = currentRowKeys().indexOf(rowKey)
+        pendingRowKeys = null
+        if (originRowIndex < 0 || targetRowIndex < 0 || originRowIndex == targetRowIndex) return
+        val rowsMap = canonicalRowsByKeyState.value
+        val movedRow = rowsMap[rowKey] ?: return
+        // 把目标行下标换算成原始扁平任务列表的边界槽位，保证循环块整块搬迁且不拆裂其它循环
+        val boundaryRowIdx = targetRowIndex + if (originRowIndex < targetRowIndex) 1 else 0
+        var targetFlatIndex = 0
+        for (i in 0 until boundaryRowIdx.coerceAtMost(canonical.size)) {
+            targetFlatIndex += when (val r = rowsMap[canonical[i]]) {
+                is TaskQueueRow.Single -> 1
+                is TaskQueueRow.LoopBlock -> r.tasks.size
+                null -> 0
+            }
+        }
+        when (movedRow) {
+            is TaskQueueRow.Single -> onIntent(
+                SessionIntent.DropTaskInQueue(
+                    configurationId = active.id,
+                    taskInstanceId = movedRow.task.instanceId,
+                    targetIndex = targetFlatIndex,
+                    targetLoop = null,
+                ),
+            )
+            is TaskQueueRow.LoopBlock -> onIntent(
+                SessionIntent.DropLoopGroupInQueue(
+                    configurationId = active.id,
+                    loopId = movedRow.loop.id,
+                    targetIndex = targetFlatIndex,
+                ),
+            )
+        }
+    }
+
+    fun moveLoopBlockByOffset(loopId: String, offset: Int) {
+        val rowIndex = canonicalRows.indexOfFirst { it is TaskQueueRow.LoopBlock && it.loop.id == loopId }
+        val targetRowIndex = rowIndex + offset
+        if (rowIndex < 0 || targetRowIndex !in canonicalRows.indices) return
+        val boundaryRowIdx = targetRowIndex + if (offset > 0) 1 else 0
+        var targetFlatIndex = 0
+        for (i in 0 until boundaryRowIdx.coerceAtMost(canonicalRows.size)) {
+            targetFlatIndex += when (val r = canonicalRows[i]) {
+                is TaskQueueRow.Single -> 1
+                is TaskQueueRow.LoopBlock -> r.tasks.size
+            }
+        }
+        onIntent(
+            SessionIntent.DropLoopGroupInQueue(
+                configurationId = active.id,
+                loopId = loopId,
+                targetIndex = targetFlatIndex,
+            ),
+        )
+    }
+
+    val toggleTaskWithGuard: (ResolvedConfiguredTask, Boolean) -> Unit = { task, enabled ->
+        if (requiresExperimentalGuardrail(
+                maturity = task.maturity,
+                enabling = enabled,
+                experimentalTasksEnabled = experimentalTasksEnabled,
+                acknowledgedInSession = task.taskName in acknowledgedExperimentalTasks,
+            )
+        ) {
+            pendingExperimentalTask = task
+        } else {
+            onIntent(SessionIntent.ToggleTask(active.id, task.instanceId, enabled))
+        }
+    }
+
+    val duplicateTaskItem: (ResolvedConfiguredTask) -> Unit = { task ->
+        val copyName = uniqueCopyLabel(task.label, copySuffix, active.tasks.map { it.label })
+        onIntent(SessionIntent.DuplicateTask(active.id, task.instanceId, copyName))
     }
 
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
     ) {
+        FlowEditActionBar(
+            canUndo = canUndoFlow,
+            canRedo = canRedoFlow,
+            locked = locked,
+            onUndo = { onIntent(SessionIntent.UndoFlowEdit) },
+            onRedo = { onIntent(SessionIntent.RedoFlowEdit) },
+            onCreateLoop = createNewLoop,
+        )
         TaskMaturityFilterBar(
             selected = maturityFilter,
             counts = maturityCounts,
             onSelect = { maturityFilter = it },
         )
-        if (visibleIds.isEmpty()) {
+        if (visibleRows.isEmpty() && loopDrafts.isEmpty()) {
             MaaEmptyState(
                 icon = Icons.Outlined.FilterList,
                 title = stringResource(R.string.task_maturity_filter_empty_title),
@@ -402,64 +547,192 @@ internal fun TaskList(
                 contentPadding = PaddingValues(bottom = MaaDesignTokens.Spacing.sm),
             ) {
                 items(
-                    items = visibleIds,
-                    key = { it },
-                    contentType = { "task" },
-                ) { instanceId ->
-                    val task = tasksById[instanceId] ?: return@items
-                    val lastRun = taskStatusLookup[task.taskName] ?: taskStatusLookup[task.label]
-                    ReorderableItem(reorderableState, key = instanceId) { isDragging ->
-                        TaskRow(
-                            task = task,
-                            locked = locked,
-                            isDragging = isDragging,
-                            showDragHandle = !isFiltering,
-                            groupMeta = groupLookup[task.taskName],
-                            lastRunInfo = lastRun,
-                            serverMismatchWarning = if (serverMismatchByInstanceId.containsKey(instanceId)) {
-                                serverMismatchBadge
-                            } else {
-                                null
-                            },
-                            onInspectError = if (lastRun?.status == RunLogTaskStatus.Failed && onInspectTaskError != null) {
-                                { onInspectTaskError(task.taskName) }
-                            } else {
-                                null
-                            },
-                            dragHandleModifier = Modifier.draggableHandle(
-                                enabled = !locked && !isFiltering,
-                                onDragStopped = {
-                                    val target = currentOrder().indexOf(instanceId)
-                                    val origin = canonicalState.value.indexOf(instanceId)
-                                    if (target >= 0 && origin >= 0 && target != origin) {
-                                        onIntent(SessionIntent.MoveTask(active.id, instanceId, target))
-                                    }
-                                },
-                            ),
-                            onToggle = { enabled ->
-                                if (requiresExperimentalGuardrail(
-                                        maturity = task.maturity,
-                                        enabling = enabled,
-                                        experimentalTasksEnabled = experimentalTasksEnabled,
-                                        acknowledgedInSession = task.taskName in acknowledgedExperimentalTasks,
-                                    )
-                                ) {
-                                    pendingExperimentalTask = task
-                                } else {
-                                    onIntent(SessionIntent.ToggleTask(active.id, task.instanceId, enabled))
+                    items = visibleRows,
+                    key = rowKeyOf,
+                    contentType = { row -> if (row is TaskQueueRow.LoopBlock) "loop" else "task" },
+                ) { row ->
+                    val key = rowKeyOf(row)
+                    ReorderableItem(reorderableState, key = key) { isDragging ->
+                        when (row) {
+                            is TaskQueueRow.Single -> {
+                                val task = row.task
+                                val lastRun = taskStatusLookup[task.taskName] ?: taskStatusLookup[task.label]
+                                TaskRow(
+                                    task = task,
+                                    locked = locked,
+                                    isDragging = isDragging,
+                                    showDragHandle = !isFiltering,
+                                    groupMeta = groupLookup[task.taskName],
+                                    lastRunInfo = lastRun,
+                                    serverMismatchWarning = if (serverMismatchByInstanceId.containsKey(task.instanceId)) {
+                                        serverMismatchBadge
+                                    } else {
+                                        null
+                                    },
+                                    onInspectError = if (lastRun?.status == RunLogTaskStatus.Failed && onInspectTaskError != null) {
+                                        { onInspectTaskError(task.taskName) }
+                                    } else {
+                                        null
+                                    },
+                                    dragHandleModifier = Modifier.draggableHandle(
+                                        enabled = !locked && !isFiltering,
+                                        onDragStopped = { dispatchTopLevelRowDrop(key) },
+                                    ),
+                                    onToggle = { enabled -> toggleTaskWithGuard(task, enabled) },
+                                    onRemove = { onIntent(SessionIntent.RemoveTask(active.id, task.instanceId)) },
+                                    onDuplicate = { duplicateTaskItem(task) },
+                                    onRename = { renamingTask = task },
+                                    onClick = { onEditTask(task.instanceId) },
+                                    modifier = Modifier.animateItem(),
+                                )
+                            }
+
+                            is TaskQueueRow.LoopBlock -> {
+                                val loop = row.loop
+                                val canonicalIdx = canonicalRows.indexOfFirst {
+                                    it is TaskQueueRow.LoopBlock && it.loop.id == loop.id
                                 }
+                                val memberIds = remember(active.tasks, loop.id) {
+                                    active.tasks.filter { it.loop?.id == loop.id }.map { it.instanceId }.toSet()
+                                }
+                                val groupEndFlatIndex = remember(active.tasks, loop.id) {
+                                    active.tasks.indexOfLast { it.loop?.id == loop.id } + 1
+                                }
+                                val isCollapsed = loop.id in collapsedLoopIds
+                                TaskLoopGroupCard(
+                                    loop = loop,
+                                    taskCount = memberIds.size,
+                                    collapsed = isCollapsed,
+                                    locked = locked,
+                                    isDragging = isDragging,
+                                    showDragHandle = !isFiltering,
+                                    canMoveUp = !isFiltering && canonicalIdx > 0,
+                                    canMoveDown = !isFiltering && canonicalIdx >= 0 && canonicalIdx < canonicalRows.lastIndex,
+                                    onToggleCollapse = {
+                                        val nextSet = if (isCollapsed) {
+                                            collapsedLoopIds - loop.id
+                                        } else {
+                                            collapsedLoopIds + loop.id
+                                        }
+                                        collapsedLoopsRaw = nextSet.joinToString("\n")
+                                    },
+                                    onChangeRounds = { nextRounds ->
+                                        onIntent(
+                                            SessionIntent.SetTaskLoop(
+                                                configurationId = active.id,
+                                                memberInstanceIds = memberIds,
+                                                loopId = loop.id,
+                                                rounds = nextRounds,
+                                            ),
+                                        )
+                                    },
+                                    onUngroupOrCancel = {
+                                        onIntent(
+                                            SessionIntent.SetTaskLoop(
+                                                configurationId = active.id,
+                                                memberInstanceIds = memberIds,
+                                                loopId = loop.id,
+                                                rounds = 1,
+                                            ),
+                                        )
+                                    },
+                                    onAddTaskIntoLoop = {
+                                        onRequestAddTasksToLoop?.invoke(loop) ?: onRequestAddTasks()
+                                    },
+                                    onMoveGroupUp = { moveLoopBlockByOffset(loop.id, -1) },
+                                    onMoveGroupDown = { moveLoopBlockByOffset(loop.id, +1) },
+                                    dragHandleModifier = Modifier.draggableHandle(
+                                        enabled = !locked && !isFiltering,
+                                        onDragStopped = { dispatchTopLevelRowDrop(key) },
+                                    ),
+                                    modifier = Modifier.animateItem(),
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xs),
+                                    ) {
+                                        row.tasks.forEach { memberTask ->
+                                            val memberLastRun = taskStatusLookup[memberTask.taskName]
+                                                ?: taskStatusLookup[memberTask.label]
+                                            TaskRow(
+                                                task = memberTask,
+                                                locked = locked,
+                                                isDragging = false,
+                                                showDragHandle = false,
+                                                groupMeta = groupLookup[memberTask.taskName],
+                                                lastRunInfo = memberLastRun,
+                                                serverMismatchWarning = if (serverMismatchByInstanceId.containsKey(memberTask.instanceId)) {
+                                                    serverMismatchBadge
+                                                } else {
+                                                    null
+                                                },
+                                                onInspectError = if (memberLastRun?.status == RunLogTaskStatus.Failed && onInspectTaskError != null) {
+                                                    { onInspectTaskError(memberTask.taskName) }
+                                                } else {
+                                                    null
+                                                },
+                                                onDetachFromLoop = {
+                                                    onIntent(
+                                                        SessionIntent.DropTaskInQueue(
+                                                            configurationId = active.id,
+                                                            taskInstanceId = memberTask.instanceId,
+                                                            targetIndex = groupEndFlatIndex,
+                                                            targetLoop = null,
+                                                        ),
+                                                    )
+                                                },
+                                                onToggle = { enabled -> toggleTaskWithGuard(memberTask, enabled) },
+                                                onRemove = { onIntent(SessionIntent.RemoveTask(active.id, memberTask.instanceId)) },
+                                                onDuplicate = { duplicateTaskItem(memberTask) },
+                                                onRename = { renamingTask = memberTask },
+                                                onClick = { onEditTask(memberTask.instanceId) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!isFiltering && loopDrafts.isNotEmpty()) {
+                    items(
+                        items = loopDrafts,
+                        key = { draft -> "draft:${draft.id}" },
+                        contentType = { "loop_draft" },
+                    ) { draft ->
+                        TaskLoopGroupCard(
+                            loop = draft,
+                            taskCount = 0,
+                            collapsed = false,
+                            locked = locked,
+                            isDragging = false,
+                            showDragHandle = false,
+                            canMoveUp = false,
+                            canMoveDown = false,
+                            onToggleCollapse = {},
+                            onChangeRounds = { nextRounds ->
+                                onIntent(
+                                    SessionIntent.UpdateLoopDraft(
+                                        configurationId = active.id,
+                                        loop = draft.copy(rounds = nextRounds),
+                                    ),
+                                )
                             },
-                            onRemove = {
-                                onIntent(SessionIntent.RemoveTask(active.id, task.instanceId))
+                            onUngroupOrCancel = {
+                                onIntent(
+                                    SessionIntent.UpdateLoopDraft(
+                                        configurationId = active.id,
+                                        loop = draft.copy(rounds = 1),
+                                    ),
+                                )
                             },
-                            onDuplicate = {
-                                val copyName = uniqueCopyLabel(task.label, copySuffix, active.tasks.map { it.label })
-                                onIntent(SessionIntent.DuplicateTask(active.id, task.instanceId, copyName))
+                            onAddTaskIntoLoop = {
+                                onRequestAddTasksToLoop?.invoke(draft) ?: onRequestAddTasks()
                             },
-                            onRename = { renamingTask = task },
-                            onClick = { onEditTask(task.instanceId) },
+                            onMoveGroupUp = {},
+                            onMoveGroupDown = {},
                             modifier = Modifier.animateItem(),
-                        )
+                        ) {}
                     }
                 }
             }
