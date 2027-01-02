@@ -382,6 +382,7 @@ EXPECTED_ADDED_OPTIONS = {
     "SixPond_AutoEat",
     "SixPond_TravelFood",
     "SixPond_TurboCastV4",
+    "SixPond_AimJudgements",
     "SixPond_CastStrategy",
     "SixPond_TargetQuality",
     "SixPond_FastBite",
@@ -521,7 +522,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                 "options": len(self.disk_data["option"]),
             },
         )
-        self.assertEqual(self.manifest_data["tasks"], {"count": 55, "groups": 8, "presets": 8, "options": 390})
+        self.assertEqual(self.manifest_data["tasks"], {"count": 55, "groups": 8, "presets": 8, "options": 391})
 
         # 8 套预设：未变更 2 套与基线完全相等，其余预设已升级至 4.0 默认算法与统一导航/停止条件配置
         base_presets = {p["name"]: p for p in self.baseline["preset"]}
@@ -569,7 +570,20 @@ class TestBuildInterfaceJson(unittest.TestCase):
         base_opts = self.baseline["option"]
         disk_opts = self.disk_data["option"]
         self.assertEqual(len(base_opts), 292)
-        self.assertEqual(len(disk_opts), 390)
+        self.assertEqual(len(disk_opts), 391)
+
+        # 六池 4.0 瞄准判定次数选项契约：默认 2 次，支持 2/3/4/auto(0)
+        six_aim_judgements = disk_opts["SixPond_AimJudgements"]
+        self.assertEqual(six_aim_judgements["default_case"], "2")
+        self.assertEqual(
+            {
+                c["name"]: c["pipeline_override"]["PetitSixPondFishing"]["custom_action_param"][
+                    "six_pond_aim_judgements"
+                ]
+                for c in six_aim_judgements["cases"]
+            },
+            {"2": 2, "3": 3, "4": 4, "auto": 0},
+        )
 
         # PR #1794: NpcChat_Rounds supports 150 / 250 / custom (1-999) with conditional NpcChat_CustomRounds
         npc_rounds = disk_opts["NpcChat_Rounds"]
@@ -1087,6 +1101,7 @@ class TestBuildInterfaceJson(unittest.TestCase):
                     "SixPond_AutoClaimFootprints",
                     "SixPond_RadiantScreenshot",
                     "SixPond_TurboCastV4",
+                    "SixPond_AimJudgements",
                     "SixPond_CastStrategy",
                     "SixPond_TargetQuality",
                     "SixPond_FastBite",

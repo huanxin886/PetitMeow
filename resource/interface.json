@@ -622,6 +622,7 @@
         "SixPond_AutoClaimFootprints",
         "SixPond_RadiantScreenshot",
         "SixPond_TurboCastV4",
+        "SixPond_AimJudgements",
         "SixPond_CastStrategy",
         "SixPond_TargetQuality",
         "SixPond_FastBite",
@@ -8423,6 +8424,58 @@
             "PetitSixPondFishing": {
               "custom_action_param": {
                 "six_pond_turbo_v4": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SixPond_AimJudgements": {
+      "type": "select",
+      "label": "六池抛竿瞄准判定次数",
+      "description": "仅在开启「六池 4.0 特调极速抛竿」时生效：将瞄准限制为有限次干净大步（默认 2 次，杜绝高频碎步抽风）；选「自动回退」时回退原有 4.0 自适应策略。",
+      "default_case": "2",
+      "cases": [
+        {
+          "name": "2",
+          "label": "2 次判定（默认，极速两段甩杆）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "six_pond_aim_judgements": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "3 次判定（允许 1 次额外大步修正）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "six_pond_aim_judgements": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "4",
+          "label": "4 次判定（允许 2 次额外大步修正）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "six_pond_aim_judgements": 4
+              }
+            }
+          }
+        },
+        {
+          "name": "auto",
+          "label": "自动回退（沿用原有 4.0 自适应）",
+          "pipeline_override": {
+            "PetitSixPondFishing": {
+              "custom_action_param": {
+                "six_pond_aim_judgements": 0
               }
             }
           }

@@ -281,6 +281,36 @@
       "开启（默认，启用六池 4.0 极速特调）"
     ]
   },
+  "SixPond_AimJudgements": {
+    "$kind": "select",
+    "label": "六池抛竿瞄准判定次数",
+    "description": "仅在开启「六池 4.0 特调极速抛竿」时生效：将瞄准限制为有限次干净大步（默认 2 次，杜绝高频碎步抽风）；选「自动回退」时回退原有 4.0 自适应策略。",
+    "node": "PetitSixPondFishing",
+    "param": "six_pond_aim_judgements",
+    "default_case": "2",
+    "cases": [
+      {
+        "name": "2",
+        "label": "2 次判定（默认，极速两段甩杆）",
+        "value": 2
+      },
+      {
+        "name": "3",
+        "label": "3 次判定（允许 1 次额外大步修正）",
+        "value": 3
+      },
+      {
+        "name": "4",
+        "label": "4 次判定（允许 2 次额外大步修正）",
+        "value": 4
+      },
+      {
+        "name": "auto",
+        "label": "自动回退（沿用原有 4.0 自适应）",
+        "value": 0
+      }
+    ]
+  },
   "SixPond_CastStrategy": {
     "$kind": "select",
     "label": "六池抛竿策略",
